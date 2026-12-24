@@ -238,6 +238,17 @@ half-block mode, Kitty mode, auto-fallback (no blank screen when the Kitty probe
 unanswered) and a real interactive poke test that hatches the egg through the PTY and checks
 the save file.
 
+## Credits, references & disclaimers
+
+`dropet` is an independent fan project, **not affiliated with or endorsed by** Bandai, xAI or
+Anomaly. The references listed in [docs/RESEARCH.md](docs/RESEARCH.md) — classic Tamagotchi
+P1/P2 mechanics, xAI's Grok Bot avatar language (and the MIT-licensed Bloub recreation), and
+the Blood language's drop mark — were cited for research and inspiration only. No third-party artwork, logos, fonts or code are bundled except the vendored Blood
+0.0.19 `pkg/ui` subset (MIT, Copyright © 2026 Anomaly, `vendor/blood/LICENSE`). The names
+Tamagotchi, Grok, Grok Bot and Blood, and their marks, belong to their respective owners;
+this repo's MIT license does not grant third-party trademark rights. Full attribution and
+scope: [NOTICE.md](NOTICE.md).
+
 ## Building
 
 This repo is a Blood workspace (`workspace.blood`): the root `dropet` package, the `window/`

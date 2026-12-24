@@ -107,9 +107,10 @@ in Blood from the described geometry.
 Source: [blood-lang.org](https://blood-lang.org) (header lockup SVG) and its
 [favicon.svg](https://blood-lang.org/favicon.svg) (read 2026-12-23).
 
-- The mark is a **teardrop**: `M 494.75 307.37 A 20 20 0 0 1 529.25 307.37 L 648.24 509.99
-  A 158 158 0 1 1 375.76 509.99 Z` — a small rounded tip (r≈20) whose straight tangents flare
-  into a large circle (r≈158), so height ≈ 1.42 × width.
+- The mark is a **teardrop**: a small rounded tip (r≈20) whose straight tangents flare into a
+  large bottom circle (r≈158), so height ≈ 1.42 × width. (The source is the public
+  `favicon.svg` / header lockup linked above; the path geometry is described here only as
+  measurements, not redistributed as an asset.)
 - Brand colours: the favicon is `#dc1f3a` on `#0e0e0e`; the site uses near-black `#090909`,
   white ink, and red stamp accents with rough "ink" filters and flickering/debossing motion.
 - The site's language is terse and all lower-case ("a stupidly fast language for building
@@ -117,11 +118,12 @@ Source: [blood-lang.org](https://blood-lang.org) (header lockup SVG) and its
 
 ### What dropet took
 
-- **Geometry:** a parametric radial profile with a tangent cone of "pointiness" `D` above a
-  bottom circle: `r = 1` for angles at/below the tangent and `r = 1 / (a·cosθ − b·sinθ)` for
-  the cone, with `b = 1/D`, `a = √(1−D²)` and `D=1` clamped at 1.04. Growing stages use
-  `D = 1.12` (baby, chubby), blob (child), `D = 1.36` (teen) and `D = 1.58` for the Sanguine
-  adult — nearly the logo's proportions.
+- **Geometry (inspired by, not the official mark):** a parametric radial profile with a
+  tangent cone of "pointiness" `D` above a bottom circle: `r = 1` for angles at/below the
+  tangent and `r = 1 / (a·|cosθ| − b·sinθ)` for the cone, with `b = 1/D`, `a = √(1−D²)` and
+  `D=1` clamped at 1.04. Growing stages use `D = 1.12` (baby, chubby), blob (child),
+  `D = 1.36` (teen) and `D = 1.58` for the Sanguine adult — close to the logo's proportions,
+  drawn entirely in original pixel code.
 - **Colour:** body base is `#dc1f3a` (Blood red) with derived highlight/shade/outline tones;
   the backdrop is near-black plum, the HUD is ink-on-dark.
 - **A wink to the name:** the Sanguine adult (good care) gets a small gold crown on the drop's
@@ -140,3 +142,11 @@ Source: [blood-lang.org](https://blood-lang.org) (header lockup SVG) and its
 - xAI Grok Bot launch/design posts (as linked from the Atlas): https://x.ai/news/introducing-grok-bot ,
   https://x.ai/news/designing-grok-bot
 - Blood: https://blood-lang.org and https://blood-lang.org/favicon.svg
+
+## Licensing note
+
+These pages are cited for research, facts and inspiration; the names and marks belong to
+their owners (Tamagotchi: Bandai; Grok / Grok Bot: xAI; Bloub: its authors, MIT; Blood and
+its drop mark: Anomaly). dropet is an unaffiliated fan project: no third-party artwork, code
+or logo files are included from any of them (see [../NOTICE.md](../NOTICE.md) for the full
+disclaimer and the single vendored MIT component).
