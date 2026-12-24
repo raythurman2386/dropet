@@ -1,8 +1,8 @@
 # Checkpoint 3: blood types and sound blips (branch `feat/blood-types-sfx`)
 
-Local feature branch off `main` at `396f24f` (the licensing/NOTICE docs commit). It is not
-pushed or merged yet; the live GitHub Pages site keeps serving `main` until this branch is
-merged and `docs/` rebuilt/deployed.
+Developed on feature branch `feat/blood-types-sfx` off `main` at `396f24f` (the
+licensing/NOTICE docs commit), committed as `e9b4c5a`, pushed, merged into `main` with
+`--no-ff` (merge commit `1ba2f46`) and deployed to GitHub Pages from `main` `/docs`.
 
 ## 1. Blood types — rolled once at hatch
 
@@ -85,14 +85,18 @@ seeded from the hatch time, generation and egg pokes (`pet_blood_roll` / `blood_
   and show the rare blood line.
 - Web build: `tools/build-web.sh` -> `web/dropet_web.wasm` **178,125 bytes**, 0 imports,
   staged to `docs/`; footer says `178 KB`.
-- Headless Chrome CDP smoke against local `docs/` server (script in `/tmp/opencode`, not
-  committed): zero console/page errors; 3 canvas clicks hatched a baby with rolled `blood=1`
+- Headless Chrome CDP smoke against the local `docs/` server and then against the live
+  Pages build `1ba2f46` (script in `/tmp/opencode`, not committed): zero console/page
+  errors; 3 canvas clicks hatched a baby with rolled `blood=1`
   in `localStorage`; AudioContext created on first pointerdown, 5 oscillator starts for two
   pokes + 3-note hatch; mute button set `dropet.sound.v1=0` and POKE produced no new notes;
   unmute produced a confirmation blip and `dropet.sound.v1=1`; `M` key toggled mute; demo
   toggle showed badge/disabled live controls and added 3 oscillator starts after its 2.5 s
   hatch; returning to live kept `stage=1 blood=4` and the sound pref. Screenshot checked for
-  layout (blood code + new Sound button + BLOOD TYPES help panel).
+  layout (blood code + new Sound button + BLOOD TYPES help panel). The live check also
+  confirmed the footer says `178 KB wasm`, `app.js?v=2`, `#btn-sound` and the BLOOD TYPES
+  card are present, and the same click/sound/demo assertions pass against
+  https://raythurman2386.github.io/dropet/.
 
 ## 4. Media/docs
 
@@ -103,8 +107,12 @@ seeded from the hatch time, generation and egg pokes (`pet_blood_roll` / `blood_
   flags; `docs/RESEARCH.md` gained the blood-type rarity/palette research note; `web/` page
   gained the blood-type help card and sound button.
 
-## 5. Not done yet
+## 5. Deployment status
 
-- Not pushed, not merged to `main`; live GitHub Pages still serves the v1 (pre-blood-types,
-  pre-sound) build until `main` is updated and Pages rebuilds.
-- No audio in the native window yet; terminal audio is BEL-only by design.
+- Branch `feat/blood-types-sfx` is pushed to `origin` (feature commit `e9b4c5a`) and merged
+  into `main` with merge commit `1ba2f46`; `main` is pushed.
+- GitHub Pages build for `1ba2f46` finished with status `built` (source `main` `/docs`,
+  https://raythurman2386.github.io/dropet/). The live page was verified end to end in
+  headless Chrome: new wasm (`178 KB`), `app.js?v=2`, Sound toggle/mute persistence,
+  blood-typed hatch save (`blood=4`), oscillator blips and demo blips, zero console errors.
+- Still open by design: no audio in the native window yet; terminal audio is BEL-only.

@@ -130,8 +130,8 @@ accessibility, and Web Audio blips played from `pet_take_sfx` bits). The `.wasm`
   `wasm-ld`); it compiles `web/dropet_web.wasm` and stages `docs/index.html`, `docs/app.js`,
   `docs/dropet_web.wasm` (plus `.nojekyll`) for Pages. Serve `docs/` with
   `python3 -m http.server -d docs` to try it locally.
-- Verified in headless Chrome (local build, branch `feat/blood-types-sfx`): no console/page
-  errors, 0-import module, 3 canvas clicks hatched the egg with a valid rolled blood type
+- Verified in headless Chrome (local build and the live Pages build `1ba2f46`): no
+  console/page errors, 0-import module, 3 canvas clicks hatched the egg with a valid rolled blood type
   saved to `localStorage` (`stage=1`, `blood=0..10`), sound unlocked on the first click and
   synthesised real `OscillatorNode` blips (5 note starts for two pokes + a 3-note hatch
   chime), **Sound: off** stopped synthesis and persisted `dropet.sound.v1=0`, unmuting gave
@@ -352,7 +352,6 @@ stages the Pages site in `docs/`.
 
 The public repo is live at https://github.com/raythurman2386/dropet with GitHub Pages from
 `main` `/docs`, and it is listed in awesome-blood (PR #29). The blood-types + sound feature
-was developed locally on branch `feat/blood-types-sfx` (see
-[docs/CHECKPOINT-3.md](docs/CHECKPOINT-3.md)); as of that checkpoint it is a local branch,
-not yet pushed or merged to `main` (so the live Pages build is still the previous 34-test
-version until merged and rebuilt).
+was developed on branch `feat/blood-types-sfx` (commit `e9b4c5a`), merged into `main`
+(merge commit `1ba2f46`), pushed, and deployed to GitHub Pages; the live build was verified
+in headless Chrome (see [docs/CHECKPOINT-3.md](docs/CHECKPOINT-3.md)).
