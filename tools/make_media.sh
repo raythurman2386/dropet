@@ -31,6 +31,22 @@ done
 magick montage "$TMP/cs/"*.png -tile 3x3 -geometry 360x240+5+5 -background '#0b0710' \
   media/demo_contact_sheet.png
 
+# 1b. blood type gallery (11 teen stills, labelled) + one rare hatch showcase
+rm -rf "$TMP/blood"; mkdir -p "$TMP/blood"
+labels=("O+" "A+" "B+" "AB+" "O−" "A−" "B−" "AB−" "Bombay" "Vel-negative" "Rh-null")
+i=0
+for b in "O+" "A+" "B+" "AB+" "O-" "A-" "B-" "AB-" "Bombay" "Vel" "Rh-null"; do
+  ./dropet --demo --at 17.7 --blood "$b" --shot "$TMP/blood/b_$(printf '%02d' "$i").png" --scale 3 >/dev/null 2>&1
+  i=$((i + 1))
+done
+args=()
+for i in 0 1 2 3 4 5 6 7 8 9 10; do
+  args+=(-label "${labels[$i]}" "$TMP/blood/b_$(printf '%02d' "$i").png")
+done
+magick montage -font /usr/share/fonts/google-noto/NotoSans-Regular.ttf -pointsize 17 -fill '#eedbe7' -background '#0b0710' \
+  "${args[@]}" -tile 4x3 -geometry 300x200+8+8 -gravity center media/blood_types.png
+./dropet --demo --at 2.9 --blood Rh-null --shot media/demo_rare_hatch.png --scale 4 >/dev/null 2>&1
+
 # 2. terminal half-block screenshot from a real PTY capture
 python3 tools/pty_harness.py --bin "$ROOT/dropet" --mode halfblock --size 124x44 \
   --seconds 1.2 --args="--demo --at 28.5" \
@@ -55,5 +71,5 @@ ffmpeg -y -loglevel error -framerate 15 -i "$TMP/vid/f_%04d.png" -frames:v 495 \
 
 chmod 644 media/*
 rm -rf "$TMP"
-ls -la media/demo_contact_sheet.png media/terminal_halfblock_demo.png \
-  media/demo_loop.mp4 media/demo_highlight.gif
+ls -la media/demo_contact_sheet.png media/blood_types.png media/demo_rare_hatch.png \
+  media/terminal_halfblock_demo.png media/demo_loop.mp4 media/demo_highlight.gif

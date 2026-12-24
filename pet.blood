@@ -19,6 +19,22 @@ pub const FORM_SANGUINE: u8 = 1u8   // good care (Blood-logo drop + crown)
 pub const FORM_CLOT: u8 = 2u8       // normal care (chubby blob)
 pub const FORM_CURDLE: u8 = 3u8     // poor care (jaggy cloud)
 
+// ---- blood types (rolled once, when the egg hatches) ---------------------------------------
+/// Unhatched / unset. Any value outside 0..BLOOD_COUNT-1 is treated as "roll at hatch".
+pub const BLOOD_UNKNOWN: u8 = 255u8
+pub const BLOOD_O_POS: u8 = 0u8
+pub const BLOOD_A_POS: u8 = 1u8
+pub const BLOOD_B_POS: u8 = 2u8
+pub const BLOOD_AB_POS: u8 = 3u8
+pub const BLOOD_O_NEG: u8 = 4u8
+pub const BLOOD_A_NEG: u8 = 5u8
+pub const BLOOD_B_NEG: u8 = 6u8
+pub const BLOOD_AB_NEG: u8 = 7u8
+pub const BLOOD_BOMBAY: u8 = 8u8    // Oh phenotype, "Bombay blood"
+pub const BLOOD_VEL: u8 = 9u8       // Vel-negative
+pub const BLOOD_RH_NULL: u8 = 10u8  // Rh-null, the "golden blood"
+pub const BLOOD_COUNT: u8 = 11u8
+
 pub const MAX_HEARTS: f64 = 4.0
 
 // ---- timing --------------------------------------------------------------------------------
@@ -61,6 +77,117 @@ pub const PLAY_ORBIT_SECS: f64 = 3.0
 pub const PLAY_HITS_TO_WIN: u32 = 3u32
 pub const ANNOY_WINDOW: f64 = 0.5
 pub const ANNOY_DURATION: f64 = 2.2
+
+/// Short HUD/CLI code for a blood type. The rare three use 2-3 characters so they fit beside
+/// the stage label in the 120 px HUD.
+pub fn blood_code(b: u8) -> str {
+    if b == BLOOD_O_POS { "O+" }
+    else if b == BLOOD_A_POS { "A+" }
+    else if b == BLOOD_B_POS { "B+" }
+    else if b == BLOOD_AB_POS { "AB+" }
+    else if b == BLOOD_O_NEG { "O-" }
+    else if b == BLOOD_A_NEG { "A-" }
+    else if b == BLOOD_B_NEG { "B-" }
+    else if b == BLOOD_AB_NEG { "AB-" }
+    else if b == BLOOD_BOMBAY { "Oh" }
+    else if b == BLOOD_VEL { "Vel" }
+    else if b == BLOOD_RH_NULL { "Rh0" }
+    else { "?" }
+}
+
+pub fn blood_name(b: u8) -> str {
+    if b == BLOOD_O_POS { "O POSITIVE" }
+    else if b == BLOOD_A_POS { "A POSITIVE" }
+    else if b == BLOOD_B_POS { "B POSITIVE" }
+    else if b == BLOOD_AB_POS { "AB POSITIVE" }
+    else if b == BLOOD_O_NEG { "O NEGATIVE" }
+    else if b == BLOOD_A_NEG { "A NEGATIVE" }
+    else if b == BLOOD_B_NEG { "B NEGATIVE" }
+    else if b == BLOOD_AB_NEG { "AB NEGATIVE" }
+    else if b == BLOOD_BOMBAY { "BOMBAY" }
+    else if b == BLOOD_VEL { "VEL-NEGATIVE" }
+    else if b == BLOOD_RH_NULL { "RH-NULL" }
+    else { "UNKNOWN" }
+}
+
+/// The three rare phenotypes that hatch far less often than the eight ABO/Rh standards.
+pub fn blood_is_rare(b: u8) -> bool {
+    b >= BLOOD_BOMBAY && b < BLOOD_COUNT
+}
+
+/// Hatch weights out of 1000. Loosely modelled on human ABO/Rh distributions (O+/A+ most
+/// common, Rh-negative rarer than Rh-positive, AB the rarest ABO group) with the ultra-rare
+/// phenotypes (Bombay, Vel-negative, Rh-null) boosted to 0.8-2.8% so a virtual pet can
+/// actually hatch one: rare total = 50/1000 (5%).
+pub fn blood_weight(b: u8) -> u64 {
+    if b == BLOOD_O_POS { 385u64 }
+    else if b == BLOOD_A_POS { 350u64 }
+    else if b == BLOOD_B_POS { 84u64 }
+    else if b == BLOOD_AB_POS { 34u64 }
+    else if b == BLOOD_O_NEG { 52u64 }
+    else if b == BLOOD_A_NEG { 31u64 }
+    else if b == BLOOD_B_NEG { 9u64 }
+    else if b == BLOOD_AB_NEG { 5u64 }
+    else if b == BLOOD_BOMBAY { 28u64 }
+    else if b == BLOOD_VEL { 14u64 }
+    else if b == BLOOD_RH_NULL { 8u64 }
+    else { 0u64 }
+}
+
+pub fn blood_total_weight() -> u64 {
+    let sum = 0u64
+    let i = 0u8
+    while i < BLOOD_COUNT {
+        sum += blood_weight(i)
+        i += 1u8
+    }
+    sum
+}
+
+/// Deterministic weighted roll from a 64-bit seed: walks the type table accumulating weights
+/// until the seed's bucket falls inside one.
+pub fn blood_roll(seed: u64) -> u8 {
+    let total = blood_total_weight()
+    if total == 0u64 { return BLOOD_O_POS }
+    let bucket = hash2(seed, 0xb100d5eedu64) % total
+    let acc = 0u64
+    let i = 0u8
+    while i < BLOOD_COUNT {
+        acc += blood_weight(i)
+        if bucket < acc { return i }
+        i += 1u8
+    }
+    BLOOD_O_POS
+}
+
+/// Parses a CLI `--blood` value: codes (`B+`, `Oh`, `Vel`, `Rh0`) or friendly names
+/// (`AB POSITIVE`, `bombay`, `rh-null`, `vel-negative`). Empty/unknown -> `.None`.
+pub fn blood_parse(text: str) -> Option<u8> {
+    let t = std.text.upper(text.trim())
+    if t.len() == 0u64 { return .None }
+    if t == "O+" || t == "O POSITIVE" || t == "O_POS" || t == "OPOS" { return .Some(BLOOD_O_POS) }
+    if t == "A+" || t == "A POSITIVE" || t == "A_POS" || t == "APOS" { return .Some(BLOOD_A_POS) }
+    if t == "B+" || t == "B POSITIVE" || t == "B_POS" || t == "BPOS" { return .Some(BLOOD_B_POS) }
+    if t == "AB+" || t == "AB POSITIVE" || t == "AB_POS" || t == "ABPOS" { return .Some(BLOOD_AB_POS) }
+    if t == "O-" || t == "O NEGATIVE" || t == "O_NEG" || t == "ONEG" { return .Some(BLOOD_O_NEG) }
+    if t == "A-" || t == "A NEGATIVE" || t == "A_NEG" || t == "ANEG" { return .Some(BLOOD_A_NEG) }
+    if t == "B-" || t == "B NEGATIVE" || t == "B_NEG" || t == "BNEG" { return .Some(BLOOD_B_NEG) }
+    if t == "AB-" || t == "AB NEGATIVE" || t == "AB_NEG" || t == "ABNEG" { return .Some(BLOOD_AB_NEG) }
+    if t == "OH" || t == "O_H" || t == "BOMBAY" || t == "BOMBAY BLOOD" { return .Some(BLOOD_BOMBAY) }
+    if t == "VEL" || t == "VEL-" || t == "VEL NEGATIVE" || t == "VEL-NEGATIVE" || t == "VEL_NEGATIVE" || t == "VELNEG" { return .Some(BLOOD_VEL) }
+    if t == "RH0" || t == "RH-NULL" || t == "RHNULL" || t == "RH NULL" || t == "RH_NULL" || t == "GOLDEN" || t == "GOLDEN BLOOD" { return .Some(BLOOD_RH_NULL) }
+    .None
+}
+
+/// Toast shown when an egg opens: common types announce their code, rare ones shout RARE.
+pub fn hatch_toast_text(b: u8) -> str {
+    if blood_is_rare(b) { "RARE ${blood_name(b)}!" } else { "${blood_code(b)} HATCHED!" }
+}
+
+/// Toast colour kind (0 paper, 1 gold, 2 teal, 3 red).
+pub fn hatch_toast_kind(b: u8) -> u8 {
+    if blood_is_rare(b) { 1u8 } else { 0u8 }
+}
 
 pub fn stage_name(stage: u8) -> str {
     if stage == STAGE_EGG { "EGG" }
@@ -130,6 +257,7 @@ pub struct PetState {
     pub gen: u64 = 1u64
     pub stage: u8 = STAGE_EGG
     pub form: u8 = FORM_NONE
+    pub blood: u8 = BLOOD_UNKNOWN
     pub dead: bool = false
     pub born_at: i64 = 0i64
     pub stage_at: i64 = 0i64
@@ -187,6 +315,11 @@ pub struct Advance {
 }
 
 pub fn pet_hatch(mut pet: PetState, now: i64) {
+    // Roll the blood type once, when the shell opens (a forced type set on the egg is kept).
+    if pet.blood == BLOOD_UNKNOWN || pet.blood >= BLOOD_COUNT {
+        let seed = hash3(now.to_u64() ^ pet.born_at.to_u64(), pet.gen, pet.egg_pokes + 0x51ed270bu64)
+        pet.blood = blood_roll(seed)
+    }
     pet.stage = STAGE_BABY
     pet.hatched_at = now
     pet.stage_at = now
@@ -439,6 +572,7 @@ pub fn pet_serialize(p: PetState) -> str {
     pet_put_i64(mut s, "gen", p.gen.to_i64())
     pet_put_i64(mut s, "stage", p.stage.to_i64())
     pet_put_i64(mut s, "form", p.form.to_i64())
+    pet_put_i64(mut s, "blood", p.blood.to_i64())
     pet_put_i64(mut s, "dead", if p.dead { 1i64 } else { 0i64 })
     pet_put_i64(mut s, "born", p.born_at)
     pet_put_i64(mut s, "stage_at", p.stage_at)
@@ -520,6 +654,7 @@ pub fn pet_parse(text: str) -> Option<PetState> {
                 else if k == "gen" { out.gen = pet_nonneg(iv).to_u64() }
                 else if k == "stage" { out.stage = pet_clamp_u8(iv, 0i64, 4i64) }
                 else if k == "form" { out.form = pet_clamp_u8(iv, 0i64, 3i64) }
+                else if k == "blood" { out.blood = if iv >= 0i64 && iv < BLOOD_COUNT.to_i64() { iv.to_u8() } else { BLOOD_UNKNOWN } }
                 else if k == "dead" { out.dead = iv != 0i64 }
                 else if k == "born" { out.born_at = pet_nonneg(iv) }
                 else if k == "stage_at" { out.stage_at = pet_nonneg(iv) }
@@ -787,6 +922,7 @@ test "save text round trips and rejects non-saves" {
     let _ = pet_egg_poke(mut p, now)
     let _ = pet_egg_poke(mut p, now)
     let _ = pet_egg_poke(mut p, now)
+    p.blood = BLOOD_BOMBAY
     p.hunger = 2.345
     p.joy = 1.5
     p.bond = 12u64
@@ -807,7 +943,7 @@ test "save text round trips and rejects non-saves" {
     let got = pet_parse(text)
     assert got is .Some
     let q = match got { .Some(v) => v, .None => PetState {} }
-    assert q.gen == 3u64 && q.stage == STAGE_BABY && q.dead == false
+    assert q.gen == 3u64 && q.stage == STAGE_BABY && q.dead == false && q.blood == BLOOD_BOMBAY
     assert q.born_at == now && q.stage_at == p.stage_at && q.last_seen == now
     assert q.hunger > 2.344 && q.hunger < 2.346 && q.joy == 1.5
     assert q.bond == 12u64 && q.care_stage == 5u64 && q.mistakes == 2u64
@@ -819,9 +955,94 @@ test "save text round trips and rejects non-saves" {
     // Unknown keys are ignored; missing "dropet" header is rejected.
     assert pet_parse("hello=world\n") is .None
     assert pet_parse("") is .None
+    // Saves written before blood types existed default to unknown (rolls at hatch).
+    let old_save = pet_parse("dropet=1\nstage=1\ngen=2\n") ?? PetState {}
+    assert old_save.stage == STAGE_BABY && old_save.blood == BLOOD_UNKNOWN
+    // Out-of-range blood ids fall back to unknown.
+    let bad_blood = pet_parse("dropet=1\nblood=99\n") ?? PetState {}
+    assert bad_blood.blood == BLOOD_UNKNOWN
     let loose = pet_parse("dropet=1\nstage=9\nhunger_m=-500\nweight=0\n") ?? PetState {}
     assert loose.stage == STAGE_ADULT && loose.hunger == 0.0 && loose.weight == 1u64
     // Clamps make an unheaded form safe too.
     let adult = pet_parse("dropet=1\nstage=4\nform=0\nmistakes=7\n") ?? PetState {}
     assert adult.stage == STAGE_ADULT && adult.form == FORM_CURDLE
+}
+
+test "blood types: weights, rarity, weighted roll, aliases and hatch rolling" {
+    assert blood_total_weight() == 1000u64
+    assert blood_weight(BLOOD_O_POS) == 385u64 && blood_weight(BLOOD_A_POS) == 350u64
+    assert blood_weight(BLOOD_B_POS) == 84u64 && blood_weight(BLOOD_AB_POS) == 34u64
+    assert blood_weight(BLOOD_O_NEG) == 52u64 && blood_weight(BLOOD_A_NEG) == 31u64
+    assert blood_weight(BLOOD_B_NEG) == 9u64 && blood_weight(BLOOD_AB_NEG) == 5u64
+    let rare_w = blood_weight(BLOOD_BOMBAY) + blood_weight(BLOOD_VEL) + blood_weight(BLOOD_RH_NULL)
+    assert rare_w == 50u64
+    // Standard types are much more likely than the rare phenotypes.
+    let i = 0u8
+    while i < BLOOD_COUNT {
+        assert blood_weight(i) > 0u64 && blood_code(i).len() > 0u64 && blood_name(i) != "UNKNOWN"
+        if blood_is_rare(i) {
+            assert blood_weight(i) < blood_weight(BLOOD_AB_NEG) + blood_weight(BLOOD_B_NEG) + blood_weight(BLOOD_A_NEG)
+        }
+        i += 1u8
+    }
+    assert !blood_is_rare(BLOOD_O_POS) && !blood_is_rare(BLOOD_AB_NEG)
+    assert blood_is_rare(BLOOD_BOMBAY) && blood_is_rare(BLOOD_VEL) && blood_is_rare(BLOOD_RH_NULL)
+    assert blood_code(BLOOD_BOMBAY) == "Oh" && blood_code(BLOOD_VEL) == "Vel" && blood_code(BLOOD_RH_NULL) == "Rh0"
+    assert blood_code(BLOOD_AB_POS) == "AB+" && blood_code(BLOOD_AB_NEG) == "AB-"
+    assert hatch_toast_text(BLOOD_B_POS) == "B+ HATCHED!" && hatch_toast_kind(BLOOD_B_POS) == 0u8
+    assert hatch_toast_text(BLOOD_BOMBAY) == "RARE BOMBAY!" && hatch_toast_kind(BLOOD_BOMBAY) == 1u8
+    // deterministic roll; distribution over 10k seeds follows the weights
+    assert blood_roll(123456789u64) == blood_roll(123456789u64)
+    let counts: [u64; 11] = [0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64]
+    let rare = 0u64
+    let n = 0u64
+    while n < 10000u64 {
+        let b = blood_roll(n)
+        assert b < BLOOD_COUNT
+        counts[b.to_u64()] += 1u64
+        if blood_is_rare(b) { rare += 1u64 }
+        n += 1u64
+    }
+    assert counts[BLOOD_O_POS.to_u64()] > counts[BLOOD_A_POS.to_u64()]
+    assert counts[BLOOD_A_POS.to_u64()] > counts[BLOOD_B_POS.to_u64()]
+    assert counts[BLOOD_B_POS.to_u64()] > counts[BLOOD_AB_POS.to_u64()]
+    assert counts[BLOOD_O_POS.to_u64()] > 3300u64 && counts[BLOOD_O_POS.to_u64()] < 4400u64
+    assert counts[BLOOD_AB_NEG.to_u64()] < 130u64
+    assert rare > 350u64 && rare < 650u64
+    let k = 0u8
+    while k < BLOOD_COUNT {
+        assert counts[k.to_u64()] > 0u64
+        k += 1u8
+    }
+    // CLI aliases
+    assert (blood_parse("O+") ?? 99u8) == BLOOD_O_POS
+    assert (blood_parse("b+") ?? 99u8) == BLOOD_B_POS
+    assert (blood_parse(" AB NEGATIVE ") ?? 99u8) == BLOOD_AB_NEG
+    assert (blood_parse("bombay") ?? 99u8) == BLOOD_BOMBAY
+    assert (blood_parse("Vel-negative") ?? 99u8) == BLOOD_VEL
+    assert (blood_parse("Rh-null") ?? 99u8) == BLOOD_RH_NULL
+    assert (blood_parse("golden blood") ?? 99u8) == BLOOD_RH_NULL
+    assert blood_parse("plasma") is .None && blood_parse("") is .None
+    // Hatching rolls a valid type...
+    let now = 7_000_000i64
+    let p = pet_new(now, 1u64)
+    assert p.blood == BLOOD_UNKNOWN
+    let _ = pet_egg_poke(mut p, now)
+    let _ = pet_egg_poke(mut p, now)
+    let _ = pet_egg_poke(mut p, now)
+    assert p.stage == STAGE_BABY && p.blood < BLOOD_COUNT
+    // ...but a type forced on the egg before hatching is kept (CLI --blood / demo).
+    let q = pet_new(now + 1i64, 1u64)
+    q.blood = BLOOD_RH_NULL
+    let _ = pet_egg_poke(mut q, now + 1i64)
+    let _ = pet_egg_poke(mut q, now + 1i64)
+    let _ = pet_egg_poke(mut q, now + 1i64)
+    assert q.blood == BLOOD_RH_NULL
+    // Auto-hatch by age rolls too.
+    let r = pet_new(now + 2i64, 1u64)
+    let _ = pet_advance(mut r, now + 2i64 + HATCH_AGE, 1.0)
+    assert r.stage == STAGE_BABY && r.blood < BLOOD_COUNT
+    // A new egg forgets the old type until its own hatch.
+    let e2 = pet_new_egg(now + 3i64, q)
+    assert e2.stage == STAGE_EGG && e2.blood == BLOOD_UNKNOWN
 }

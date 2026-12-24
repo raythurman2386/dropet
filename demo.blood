@@ -6,10 +6,20 @@ namespace dropet
 
 pub const DEMO_PERIOD: f64 = 48.0
 
-fn demo_pet(base: f64) -> PetState {
+/// The demo showcases a different blood type on each 48 s loop, walking the table in order:
+/// O+, A+, B+, AB+, O-, A-, B-, AB-, then the rare Bombay, Vel-negative and Rh-null cycles.
+fn demo_blood_for_cycle(cycle: i64) -> u8 {
+    let n = BLOOD_COUNT.to_i64()
+    let k = cycle % n
+    let idx = if k < 0i64 { k + n } else { k }
+    idx.to_u8()
+}
+
+fn demo_pet(base: f64, forced_blood: u8) -> PetState {
     let p = pet_new(base.to_i64(), 1u64)
     p.hunger = 4.0
     p.joy = 4.0
+    p.blood = if forced_blood < BLOOD_COUNT { forced_blood } else { demo_blood_for_cycle((base / DEMO_PERIOD).floor().to_i64()) }
     p
 }
 
@@ -23,9 +33,15 @@ fn demo_toast(mut fx: PetFx, text: str, kind: u8, t: f64, at: f64) {
 
 /// Returns (pet, fx, sleeping) for a given timeline position. `at` may exceed the period.
 pub fn demo_view(at: f64) -> (PetState, PetFx, bool) {
+    demo_view_blood(at, BLOOD_UNKNOWN)
+}
+
+/// Like `demo_view`, but forces one blood type (CLI `--blood`); the hatch toast, palette and
+/// confetti all follow it.
+pub fn demo_view_blood(at: f64, forced_blood: u8) -> (PetState, PetFx, bool) {
     let base = (at / DEMO_PERIOD).floor() * DEMO_PERIOD
     let t = at - base
-    let p = demo_pet(base)
+    let p = demo_pet(base, forced_blood)
     let fx = PetFx { t: at }
     let sleeping = t >= 42.5
 
@@ -54,7 +70,7 @@ pub fn demo_view(at: f64) -> (PetState, PetFx, bool) {
             fx.feed_ok = true
             fx.progress = 0.35
         }
-        demo_toast(mut fx, "HATCHED!", 0u8, t, 2.5)
+        demo_toast(mut fx, hatch_toast_text(p.blood), hatch_toast_kind(p.blood), t, 2.5)
         demo_toast(mut fx, "SQUEAK", 0u8, t, 4.0)
         demo_toast(mut fx, "YUM!", 1u8, t, 5.05)
         if t >= 6.6 { fx.poke_at = base + 6.6 }
@@ -241,6 +257,63 @@ pub fn demo_view(at: f64) -> (PetState, PetFx, bool) {
     return (p, fx, sleeping)
 }
 
+/// Cycle index of the first occurrence of a scripted event after `from_at` and at or before
+/// `to_at` (one demo period later counts as the next cycle), or -1 when the window misses it.
+fn demo_event_cycle(ev: f64, from_at: f64, to_at: f64) -> i64 {
+    if to_at <= from_at { return -1i64 }
+    let n = ((from_at - ev) / DEMO_PERIOD).floor().to_i64() + 1i64
+    let occ = ev + n.to_f64() * DEMO_PERIOD
+    if occ <= to_at { n } else { -1i64 }
+}
+
+fn demo_crossed(ev: f64, from_at: f64, to_at: f64) -> bool {
+    demo_event_cycle(ev, from_at, to_at) >= 0i64
+}
+
+/// Sound-effect bits for scripted demo events in the half-open window (from_at, to_at]. The
+/// web and terminal hosts call this so the silent demo reel gets the same tasteful blips as
+/// live play without duplicating the timeline.
+pub fn demo_sfx_between(from_at: f64, to_at: f64) -> u32 {
+    demo_sfx_between_blood(from_at, to_at, BLOOD_UNKNOWN)
+}
+
+/// Like `demo_sfx_between`, with an optional forced blood type (so `--demo --blood Rh-null
+/// --sound` gives the rare triple bell on hatch, matching the on-screen RARE toast).
+pub fn demo_sfx_between_blood(from_at: f64, to_at: f64, forced_blood: u8) -> u32 {
+    if to_at <= from_at { return 0u32 }
+    let bits = 0u32
+    let hc = demo_event_cycle(2.5, from_at, to_at)
+    if hc >= 0i64 {
+        bits |= SFX_HATCH
+        let hb = if forced_blood < BLOOD_COUNT { forced_blood } else { demo_blood_for_cycle(hc) }
+        if blood_is_rare(hb) { bits |= SFX_RARE }
+    }
+    if demo_crossed(4.0, from_at, to_at) { bits |= SFX_POKE }
+    if demo_crossed(5.0, from_at, to_at) { bits |= SFX_FEED }
+    if demo_crossed(6.6, from_at, to_at) { bits |= SFX_POKE }
+    if demo_crossed(9.0, from_at, to_at) { bits |= SFX_POKE }
+    if demo_crossed(11.6, from_at, to_at) { bits |= SFX_POKE }
+    if demo_crossed(12.0, from_at, to_at) { bits |= SFX_PLAY }
+    if demo_crossed(13.0, from_at, to_at) { bits |= SFX_HIT }
+    if demo_crossed(13.8, from_at, to_at) { bits |= SFX_HIT }
+    if demo_crossed(14.6, from_at, to_at) { bits |= SFX_HIT | SFX_WIN }
+    if demo_crossed(15.7, from_at, to_at) { bits |= SFX_WASH }
+    if demo_crossed(16.0, from_at, to_at) { bits |= SFX_EVOLVE }
+    if demo_crossed(18.2, from_at, to_at) { bits |= SFX_POKE }
+    if demo_crossed(19.4, from_at, to_at) { bits |= SFX_FEED }
+    if demo_crossed(21.6, from_at, to_at) { bits |= SFX_POKE }
+    if demo_crossed(24.0, from_at, to_at) { bits |= SFX_EVOLVE }
+    if demo_crossed(26.0, from_at, to_at) { bits |= SFX_POKE }
+    if demo_crossed(28.0, from_at, to_at) { bits |= SFX_POKE }
+    if demo_crossed(32.0, from_at, to_at) { bits |= SFX_EVOLVE }
+    if demo_crossed(33.6, from_at, to_at) { bits |= SFX_POKE }
+    if demo_crossed(34.4, from_at, to_at) { bits |= SFX_FEED }
+    if demo_crossed(37.0, from_at, to_at) { bits |= SFX_EVOLVE }
+    if demo_crossed(39.8, from_at, to_at) { bits |= SFX_POKE }
+    if demo_crossed(42.5, from_at, to_at) { bits |= SFX_SLEEP }
+    bits
+}
+
 test "demo timeline walks every stage and the three adult forms" {
     let (e, fxe, s0) = demo_view(0.5)
     assert e.stage == STAGE_EGG && e.egg_pokes == 0u64 && !s0
@@ -282,4 +355,46 @@ test "demo timeline walks every stage and the three adult forms" {
         i += 1i64
     }
     assert changes > 150i64
+}
+
+test "demo cycles blood types each loop and emits scripted sound events" {
+    // loop 0 = O+ (classic Blood red), loop 1 = A+, loop 2 = B+, ... loop 8 = rare Bombay
+    let (p0, _, _) = demo_view(3.0)
+    assert p0.stage == STAGE_BABY && p0.blood == BLOOD_O_POS
+    let (p1, f1, _) = demo_view(DEMO_PERIOD + 3.0)
+    assert p1.blood == BLOOD_A_POS && f1.toast == "A+ HATCHED!" && f1.toast_kind == 0u8
+    let (p2, _, _) = demo_view(2.0 * DEMO_PERIOD + 3.0)
+    assert p2.blood == BLOOD_B_POS
+    let (p8, f8, _) = demo_view(8.0 * DEMO_PERIOD + 3.0)
+    assert p8.blood == BLOOD_BOMBAY && blood_is_rare(p8.blood)
+    assert f8.toast == "RARE BOMBAY!" && f8.toast_kind == 1u8
+    let (p10, _, _) = demo_view(10.0 * DEMO_PERIOD + 3.0)
+    assert p10.blood == BLOOD_RH_NULL
+    // wraps after 11 loops
+    let (p11, _, _) = demo_view(11.0 * DEMO_PERIOD + 3.0)
+    assert p11.blood == BLOOD_O_POS
+
+    // sound windows
+    assert demo_sfx_between(2.4, 2.6) == SFX_HATCH
+    assert demo_sfx_between(2.6, 3.0) == 0u32
+    assert demo_sfx_between(2.4, 5.1) == (SFX_HATCH | SFX_POKE | SFX_FEED)
+    assert demo_sfx_between(8.0 * DEMO_PERIOD + 2.4, 8.0 * DEMO_PERIOD + 2.6) == (SFX_HATCH | SFX_RARE)
+    assert demo_sfx_between(4.9, 5.1) == SFX_FEED
+    assert demo_sfx_between(11.9, 12.1) == SFX_PLAY
+    assert demo_sfx_between(14.5, 14.7) == (SFX_HIT | SFX_WIN)
+    assert demo_sfx_between(15.6, 15.8) == SFX_WASH
+    assert demo_sfx_between(23.9, 24.1) == SFX_EVOLVE
+    assert demo_sfx_between(42.4, 42.6) == SFX_SLEEP
+    assert demo_sfx_between(47.9, 48.1) == 0u32
+    assert demo_sfx_between(50.4, 50.6) == SFX_HATCH
+    // an empty or reversed window never fires
+    assert demo_sfx_between(5.0, 5.0) == 0u32
+    assert demo_sfx_between(6.0, 5.0) == 0u32
+    // forced blood type overrides the cycle for palette, hatch toast and rare blip
+    let (pf, ff, _) = demo_view_blood(2.9, BLOOD_RH_NULL)
+    assert pf.blood == BLOOD_RH_NULL && ff.toast == "RARE RH-NULL!" && ff.toast_kind == 1u8
+    let (pn, fnt, _) = demo_view_blood(2.9, BLOOD_B_POS)
+    assert pn.blood == BLOOD_B_POS && fnt.toast == "B+ HATCHED!" && fnt.toast_kind == 0u8
+    assert demo_sfx_between_blood(2.4, 2.6, BLOOD_RH_NULL) == (SFX_HATCH | SFX_RARE)
+    assert demo_sfx_between_blood(2.4, 2.6, BLOOD_O_POS) == SFX_HATCH
 }

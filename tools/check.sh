@@ -28,3 +28,11 @@ rm -rf "$SMOKE_DIR"
 HOME=$RUNHOME python3 tools/pty_harness.py --bin "$PWD/dropet" --mode halfblock --size 100x36 --seconds 2 --keys "0.3:SPACE,0.6:SPACE,0.9:SPACE" \
   | python3 -c 'import sys,json; d=json.load(sys.stdin); assert d["exit_code"]==0 and d["left_altscreen"], d; print("poke smoke ok:", d["halfblock_glyphs"], "glyphs,", d["cpu_pct_one_core"], "% cpu")'
 grep -q "^stage=1$" "$SMOKE_DIR/save" && echo "save smoke ok: egg hatched into stage=1 ($SMOKE_DIR/save)" || { echo "save smoke failed:"; cat "$SMOKE_DIR/save"; exit 1; }
+grep -Eq "^blood=([0-9]|10)$" "$SMOKE_DIR/save" && echo "blood smoke ok: hatch rolled a valid blood type ($(grep '^blood=' "$SMOKE_DIR/save"))" || { echo "blood smoke failed:"; grep '^blood=' "$SMOKE_DIR/save"; exit 1; }
+# Forced rare blood type survives hatch, terminal --sound blips are accepted, --status reports RARE.
+rm -rf "$SMOKE_DIR/forced.save"
+./dropet --reset --save "$SMOKE_DIR/forced.save" --blood "Rh-null" >/dev/null 2>&1
+grep -q "^blood=10$" "$SMOKE_DIR/forced.save" || { echo "forced blood save failed:"; cat "$SMOKE_DIR/forced.save"; exit 1; }
+HOME=$RUNHOME python3 tools/pty_harness.py --bin "$PWD/dropet" --mode halfblock --size 100x36 --seconds 2 --args="--save $SMOKE_DIR/forced.save --sound" --keys "0.3:SPACE,0.6:SPACE,0.9:SPACE" \
+  | python3 -c 'import sys,json; d=json.load(sys.stdin); assert d["exit_code"]==0 and d["left_altscreen"], d; print("forced rare hatch + --sound smoke ok:", d["halfblock_glyphs"], "glyphs")'
+./dropet --save "$SMOKE_DIR/forced.save" --status | grep -q "blood: RH-NULL (Rh0) - RARE" && echo "rare blood status smoke ok: forced Rh-null hatched and reports RARE" || { echo "rare blood status failed:"; ./dropet --save "$SMOKE_DIR/forced.save" --status; exit 1; }

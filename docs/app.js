@@ -1,13 +1,21 @@
 // dropet web host: the pet itself (simulation + 120x80 pixel renderer) is the Blood-compiled
 // WebAssembly module `dropet_web.wasm`. This file only bridges the browser: canvas pixels,
-// pointer/keyboard/buttons, localStorage save text, and the demo/live toggle.
+// pointer/keyboard/buttons, localStorage save text, the demo/live toggle, and tiny Web Audio
+// blips synthesised from the runtime's sound-effect event bits (no audio assets).
 (() => {
   'use strict';
 
   const W = 120, H = 80, PIX = W * H * 4;
   const SAVE_KEY = 'dropet.save.v1';
+  const SOUND_KEY = 'dropet.sound.v1';
   const SAVE_CAP = 8192;
   const NATIVE_FPS = 20;
+  // Mirrors rt.blood SFX_* event bits (returned by pet_take_sfx).
+  const SFX = {
+    HATCH: 1, RARE: 2, FEED: 4, REFUSE: 8, POKE: 16, ANNOY: 32, WASH: 64, PLAY: 128,
+    HIT: 256, WIN: 512, MISS: 1024, EVOLVE: 2048, NEW_EGG: 4096, SLEEP: 8192, WAKE: 16384,
+    DEATH: 32768,
+  };
 
   const $ = (id) => document.getElementById(id);
   const canvas = $('screen');
@@ -26,6 +34,7 @@
     wash: $('btn-wash'),
     demo: $('btn-demo'),
     fresh: $('btn-new'),
+    sound: $('btn-sound'),
   };
   // logical canvas coordinates of the in-art bottom bar buttons (x: 4/32/60/88, y: 70..77)
   const BAR = {
@@ -43,6 +52,8 @@
   let lastFrameMs = 0, lastLiveDraw = 0, lastDemoDraw = 0;
   let saveTimer = 0, lastSaveAt = 0;
   let storageOK = true;
+  let soundOn = true;
+  let audioCtx = null, masterGain = null;
 
   function fail(message) {
     errBox.hidden = false;
@@ -92,6 +103,115 @@
     }
   }
 
+  // ---- sound: preference (localStorage) + lazy Web Audio synth ----------------------------
+  function readSoundPref() {
+    try { return localStorage.getItem(SOUND_KEY) !== '0'; } catch (_) { return true; }
+  }
+
+  function saveSoundPref() {
+    try { localStorage.setItem(SOUND_KEY, soundOn ? '1' : '0'); } catch (_) {}
+  }
+
+  function refreshSoundUi() {
+    if (!buttons.sound) return;
+    buttons.sound.textContent = soundOn ? 'Sound: on' : 'Sound: off';
+    buttons.sound.setAttribute('aria-pressed', soundOn ? 'true' : 'false');
+  }
+
+  // Must be first called from a user gesture (click/key) so browsers allow playback.
+  function ensureAudio() {
+    if (!soundOn) return null;
+    try {
+      if (!audioCtx) {
+        const AC = window.AudioContext || window.webkitAudioContext;
+        if (!AC) return null;
+        audioCtx = new AC();
+        masterGain = audioCtx.createGain();
+        masterGain.gain.value = 0.085; // gentle overall level: blips, not beeps
+        masterGain.connect(audioCtx.destination);
+      }
+      if (audioCtx.state === 'suspended') {
+        const p = audioCtx.resume();
+        if (p && p.catch) p.catch(() => {});
+      }
+      return audioCtx;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  function note(ctx, freq, at, dur, type, gain, slideTo) {
+    const osc = ctx.createOscillator();
+    const g = ctx.createGain();
+    osc.type = type || 'sine';
+    osc.frequency.setValueAtTime(freq, at);
+    if (slideTo) osc.frequency.exponentialRampToValueAtTime(slideTo, at + dur);
+    g.gain.setValueAtTime(0.0001, at);
+    g.gain.exponentialRampToValueAtTime(gain || 0.5, at + 0.012);
+    g.gain.exponentialRampToValueAtTime(0.0001, at + dur);
+    osc.connect(g);
+    g.connect(masterGain);
+    osc.start(at);
+    osc.stop(at + dur + 0.03);
+  }
+
+  function notes(ctx, seq, type, gain) {
+    const t0 = ctx.currentTime + 0.012;
+    for (const n of seq) note(ctx, n[0], t0 + n[1], n[2], type, gain, n[3]);
+  }
+
+  function playSfx(bits) {
+    if (!bits || !soundOn) return;
+    const ctx = ensureAudio();
+    if (!ctx) return;
+    // Larger events subsume the tiny action blip they arrived with.
+    if (bits & (SFX.HATCH | SFX.RARE)) bits &= ~SFX.POKE;
+    if (bits & SFX.WIN) bits &= ~SFX.HIT;
+    if (bits & SFX.DEATH) {
+      notes(ctx, [[329.63, 0, 0.16], [261.63, 0.15, 0.18], [196, 0.32, 0.34]], 'triangle', 0.55);
+      bits &= ~(SFX.POKE | SFX.HIT | SFX.WIN | SFX.PLAY);
+    }
+    if (bits & SFX.RARE) {
+      // shimmering four-note fanfare for Bombay / Vel-negative / Rh-null
+      notes(ctx, [[659.25, 0, 0.12], [830.61, 0.08, 0.12], [987.77, 0.16, 0.12], [1318.51, 0.24, 0.3]], 'triangle', 0.6);
+      notes(ctx, [[1975.53, 0.32, 0.3]], 'sine', 0.26);
+      bits &= ~SFX.HATCH;
+    }
+    if (bits & SFX.HATCH) notes(ctx, [[523.25, 0, 0.09], [659.25, 0.07, 0.09], [783.99, 0.14, 0.17]], 'sine', 0.52);
+    if (bits & SFX.EVOLVE) {
+      notes(ctx, [[392, 0, 0.26, 783.99]], 'triangle', 0.5);
+      notes(ctx, [[783.99, 0.1, 0.24, 1174.66]], 'sine', 0.22);
+    }
+    if (bits & SFX.WIN) notes(ctx, [[523.25, 0, 0.09], [659.25, 0.07, 0.09], [783.99, 0.14, 0.09], [1046.5, 0.21, 0.26]], 'sine', 0.52);
+    if (bits & SFX.PLAY) notes(ctx, [[392, 0, 0.07], [523.25, 0.06, 0.07], [659.25, 0.12, 0.1]], 'triangle', 0.42);
+    if (bits & SFX.HIT) notes(ctx, [[1174.66, 0, 0.06], [1760, 0.03, 0.09]], 'sine', 0.46);
+    if (bits & SFX.MISS) notes(ctx, [[220, 0, 0.11, 164.81]], 'sine', 0.36);
+    if (bits & SFX.FEED) notes(ctx, [[293.66, 0, 0.07, 246.94], [246.94, 0.09, 0.09, 220]], 'triangle', 0.5);
+    if (bits & SFX.WASH) notes(ctx, [[1318.51, 0, 0.035], [1567.98, 0.06, 0.035], [2093, 0.12, 0.05]], 'sine', 0.3);
+    if (bits & SFX.REFUSE) notes(ctx, [[164.81, 0, 0.12, 130.81]], 'square', 0.2);
+    if (bits & SFX.ANNOY) notes(ctx, [[196, 0, 0.07], [155.56, 0.09, 0.1]], 'triangle', 0.48);
+    if (bits & SFX.NEW_EGG) notes(ctx, [[392, 0, 0.09], [329.63, 0.09, 0.09], [293.66, 0.18, 0.16]], 'sine', 0.42);
+    if (bits & SFX.POKE) notes(ctx, [[540, 0, 0.055, 700]], 'sine', 0.36);
+    if (bits & SFX.SLEEP) notes(ctx, [[293.66, 0, 0.22, 220]], 'sine', 0.2);
+    if (bits & SFX.WAKE) notes(ctx, [[392, 0, 0.12, 523.25]], 'sine', 0.26);
+  }
+
+  function flushSfx() {
+    if (!e || handle === 0n || !e.pet_take_sfx) return;
+    const bits = e.pet_take_sfx(handle) >>> 0;
+    if (bits) playSfx(bits);
+  }
+
+  function toggleSound() {
+    soundOn = !soundOn;
+    saveSoundPref();
+    refreshSoundUi();
+    if (soundOn) {
+      const ctx = ensureAudio();
+      if (ctx) playSfx(SFX.POKE); // tiny confirmation blip
+    }
+  }
+
   function draw() {
     const rgba = new Uint8ClampedArray(e.memory.buffer, outPtr, PIX);
     image.data.set(rgba);
@@ -101,6 +221,7 @@
   function clickAt(cx, cy) {
     if (!e || handle === 0n || mode !== 'live') return 0;
     const changed = e.pet_click(handle, cx, cy, nowSec());
+    flushSfx();
     if (changed) saveSoon();
     return changed;
   }
@@ -113,6 +234,7 @@
   }
 
   function pressBar(name) {
+    ensureAudio(); // the click is our user gesture; unlock sound before the action
     flash(name);
     const p = BAR[name];
     clickAt(p[0], p[1]);
@@ -129,12 +251,13 @@
     dot.style.background = live ? 'var(--teal)' : 'var(--gold)';
     dot.style.boxShadow = live ? '0 0 8px var(--teal)' : '0 0 8px var(--gold)';
     hint.textContent = live
-      ? 'Hover to make its eyes follow you.'
-      : '48 s scripted loop: egg → hatch → child → Sanguine → Clot → Curdle → sleep.';
+      ? 'Hover to make its eyes follow you. M toggles the blips.'
+      : '48 s loop: egg → hatch → child → Sanguine → Clot → Curdle → sleep. Each loop hatches a new blood type.';
   }
 
   function toggleDemo() {
     if (!e) return;
+    ensureAudio();
     if (mode === 'live') {
       saveNow();
       mode = 'demo';
@@ -151,6 +274,7 @@
 
   function newEgg() {
     if (!e) return;
+    ensureAudio();
     if (mode !== 'live') {
       mode = 'live';
       e.pet_set_demo(handle, 0);
@@ -160,6 +284,7 @@
     try { ok = window.confirm('Start a fresh egg? Your current drop will be replaced (next generation).'); } catch (_) { ok = true; }
     if (!ok) return;
     const changed = e.pet_reset(handle, nowSec());
+    flushSfx();
     if (changed) saveSoon();
     lastLiveDraw = 0;
   }
@@ -194,6 +319,8 @@
     buttons.wash.addEventListener('click', () => pressBar('wash'));
     buttons.demo.addEventListener('click', toggleDemo);
     buttons.fresh.addEventListener('click', newEgg);
+    buttons.sound.addEventListener('click', toggleSound);
+    window.addEventListener('pointerdown', ensureAudio, { passive: true });
 
     window.addEventListener('keydown', (ev) => {
       if (ev.metaKey || ev.ctrlKey || ev.altKey) return;
@@ -201,6 +328,7 @@
       if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
       // Let focused HTML buttons handle Space/Enter themselves.
       if ((ev.key === ' ' || ev.key === 'Enter') && tag === 'BUTTON') return;
+      if (ev.key === 'm' || ev.key === 'M') { ev.preventDefault(); toggleSound(); return; }
       if (mode !== 'live') {
         if (ev.key === 'Escape') { ev.preventDefault(); toggleDemo(); }
         return;
@@ -228,6 +356,7 @@
       if (!lastLiveDraw || ms - lastLiveDraw >= 1000 / NATIVE_FPS - 2) {
         lastLiveDraw = ms;
         const dirty = e.pet_step(handle, nowSec(), liveAnim, localHour());
+        flushSfx();
         if (dirty) saveSoon();
         e.pet_render(handle, nowSec(), liveAnim, outPtr, PIX);
         draw();
@@ -237,6 +366,8 @@
       demoAnim += dt;
       if (!lastDemoDraw || ms - lastDemoDraw >= 30) {
         lastDemoDraw = ms;
+        e.pet_step(handle, nowSec(), demoAnim, localHour());
+        flushSfx();
         e.pet_render(handle, nowSec(), demoAnim, outPtr, PIX);
         draw();
       }
@@ -250,6 +381,8 @@
     const bytes = await res.arrayBuffer();
     const { instance } = await WebAssembly.instantiate(bytes, {});
     e = instance.exports;
+    soundOn = readSoundPref();
+    refreshSoundUi();
     outPtr = e.blood_alloc(PIX, 1);
     saveInPtr = e.blood_alloc(SAVE_CAP, 1);
     saveOutPtr = e.blood_alloc(SAVE_CAP, 1);
