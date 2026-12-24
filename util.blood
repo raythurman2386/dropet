@@ -1,0 +1,131 @@
+/// Small deterministic helpers shared by the animation and demo code.
+namespace dropet
+
+/// SplitMix64 finalizer (wrapping arithmetic by design).
+@overflow(wrap)
+pub fn mix64(z_in: u64) -> u64 {
+    let z = z_in + 0x9e3779b97f4a7c15u64
+    let z2 = (z ^ (z >> 30u64)) * 0xbf58476d1ce4e5b9u64
+    let z3 = (z2 ^ (z2 >> 27u64)) * 0x94d049bb133111ebu64
+    z3 ^ (z3 >> 31u64)
+}
+
+pub fn hash1(a: u64) -> u64 {
+    mix64(a)
+}
+
+pub fn hash2(a: u64, b: u64) -> u64 {
+    mix64(a ^ (mix64(b) >> 1u64))
+}
+
+pub fn hash3(a: u64, b: u64, c: u64) -> u64 {
+    mix64(a ^ (mix64(b) ^ (mix64(c) << 1u64)))
+}
+
+/// Uniform in [0, 1).
+pub fn hash01(a: u64, b: u64) -> f64 {
+    (hash2(a, b) >> 11u64).to_f64() / 9007199254740992.0
+}
+
+/// Uniform integer in [0, n).
+pub fn hash_below(a: u64, b: u64, n: u64) -> u64 {
+    if n == 0u64 { 0u64 } else { hash2(a, b) % n }
+}
+
+/// Fractional part of a non-negative double.
+pub fn fract(x: f64) -> f64 {
+    x - x.floor()
+}
+
+/// Ping-pong 0..1..0 triangle wave over x in [0, 1).
+pub fn pingpong(x: f64) -> f64 {
+    let f = x - x.floor()
+    if f < 0.5 { f * 2.0 } else { 2.0 - f * 2.0 }
+}
+
+pub fn remap(x: f64, a: f64, b: f64, c: f64, d: f64) -> f64 {
+    if b == a { return c }
+    c + (d - c) * clamp01((x - a) / (b - a))
+}
+
+/// Normalizes an angle in degrees to [0, 360).
+pub fn wrap360(deg: f64) -> f64 {
+    let x = deg - (deg / 360.0).floor() * 360.0
+    x
+}
+
+/// 8-point compass label for a meteorological wind direction (degrees, from).
+pub fn compass8(deg: f64) -> str {
+    let d = wrap360(deg)
+    let idx = (((d + 22.5) / 45.0).floor().to_i64()) % 8i64
+    match idx {
+        0i64 => "N"
+        1i64 => "NE"
+        2i64 => "E"
+        3i64 => "SE"
+        4i64 => "S"
+        5i64 => "SW"
+        6i64 => "W"
+        _ => "NW"
+    }
+}
+
+/// 16-point compass label.
+pub fn compass16(deg: f64) -> str {
+    let d = wrap360(deg)
+    let idx = (((d + 11.25) / 22.5).floor().to_i64()) % 16i64
+    match idx {
+        0i64 => "N"
+        1i64 => "NNE"
+        2i64 => "NE"
+        3i64 => "ENE"
+        4i64 => "E"
+        5i64 => "ESE"
+        6i64 => "SE"
+        7i64 => "SSE"
+        8i64 => "S"
+        9i64 => "SSW"
+        10i64 => "SW"
+        11i64 => "WSW"
+        12i64 => "W"
+        13i64 => "WNW"
+        14i64 => "NW"
+        _ => "NNW"
+    }
+}
+
+/// Formats a Fahrenheit value as rounded whole degrees, e.g. "41".
+pub fn fmt_f(f: f64) -> str {
+    let s = ""
+    let r = f.round().to_i64()
+    s.push_i64(r)
+    s
+}
+
+pub fn fmt_u(n: u64) -> str {
+    let s = ""
+    s.push_u64(n)
+    s
+}
+
+test "hash helpers are deterministic" {
+    assert mix64(0u64) != 0u64
+    assert hash01(1u64, 2u64) >= 0.0 && hash01(1u64, 2u64) < 1.0
+    assert hash01(1u64, 2u64) == hash01(1u64, 2u64)
+    assert hash_below(3u64, 4u64, 10u64) < 10u64
+    assert fract(2.25) == 0.25 && fract(-0.25) == 0.75
+    assert pingpong(0.25) == 0.5 && pingpong(0.75) == 0.5 && pingpong(0.0) == 0.0
+}
+
+test "compass labels" {
+    assert compass8(0.0) == "N"
+    assert compass8(315.0) == "NW"
+    assert compass8(280.0) == "W"
+    assert compass8(337.0) == "NW" && compass8(340.0) == "N"
+    assert compass16(281.0) == "W"
+    assert compass16(292.0) == "WNW"
+    assert compass16(359.0) == "N"
+    assert compass16(-10.0) == "N"
+    assert fmt_f(41.4) == "41" && fmt_f(-3.6) == "-4"
+    assert fmt_u(255u64) == "255"
+}

@@ -1,0 +1,212 @@
+/// The 120x80 logical pixel canvas and its drawing primitives.
+namespace dropet
+
+pub const W: u64 = 120u64
+pub const H: u64 = 80u64
+pub const NPIX: u64 = 9600u64
+
+pub struct Canvas {
+    pub px: Vec<u32>
+}
+
+pub fn can_new() -> Canvas {
+    let px = Vec.with_capacity<u32>(NPIX)
+    let i = 0u64
+    while i < NPIX {
+        px.push(0xff000000u32)
+        i += 1u64
+    }
+    Canvas { px }
+}
+
+pub fn can_clear(mut c: Canvas, col: u32) {
+    let i = 0u64
+    while i < NPIX {
+        c.px[i] = col
+        i += 1u64
+    }
+}
+
+pub fn can_in(x: i64, y: i64) -> bool {
+    x >= 0i64 && y >= 0i64 && x < W.to_i64() && y < H.to_i64()
+}
+
+fn idx(x: i64, y: i64) -> u64 {
+    (y.to_u64() * W) + x.to_u64()
+}
+
+pub fn can_px(mut c: Canvas, x: i64, y: i64, col: u32) {
+    if can_in(x, y) {
+        c.px[idx(x, y)] = col
+    }
+}
+
+pub fn can_get(c: Canvas, x: i64, y: i64) -> u32 {
+    if can_in(x, y) { c.px[idx(x, y)] } else { 0u32 }
+}
+
+/// Alpha-composites `col` over the existing pixel; `alpha` 0..1.
+pub fn can_blend(mut c: Canvas, x: i64, y: i64, col: u32, alpha: f64) {
+    if can_in(x, y) && alpha > 0.0 {
+        let i = idx(x, y)
+        c.px[i] = col_lerp(c.px[i], col, alpha)
+    }
+}
+
+/// Adds light to a pixel (used for sun/moon glow, lightning and pond glints).
+pub fn can_add(mut c: Canvas, x: i64, y: i64, col: u32, alpha: f64) {
+    if can_in(x, y) && alpha > 0.0 {
+        let i = idx(x, y)
+        let a = clamp01(alpha)
+        let base = c.px[i]
+        let r = col_r(base).to_f64() + col_r(col).to_f64() * a
+        let g = col_g(base).to_f64() + col_g(col).to_f64() * a
+        let b = col_b(base).to_f64() + col_b(col).to_f64() * a
+        c.px[i] = rgb(min255(r.to_u32()), min255(g.to_u32()), min255(b.to_u32()))
+    }
+}
+
+pub fn can_hline(mut c: Canvas, x0: i64, x1: i64, y: i64, col: u32) {
+    if !can_in(0i64, y) { return }
+    let a = if x0 < 0i64 { 0i64 } else { x0 }
+    let b = if x1 > W.to_i64() - 1i64 { W.to_i64() - 1i64 } else { x1 }
+    let x = a
+    while x <= b {
+        c.px[idx(x, y)] = col
+        x += 1i64
+    }
+}
+
+pub fn can_vline(mut c: Canvas, x: i64, y0: i64, y1: i64, col: u32) {
+    if !can_in(x, 0i64) { return }
+    let a = if y0 < 0i64 { 0i64 } else { y0 }
+    let b = if y1 > H.to_i64() - 1i64 { H.to_i64() - 1i64 } else { y1 }
+    let y = a
+    while y <= b {
+        c.px[idx(x, y)] = col
+        y += 1i64
+    }
+}
+
+pub fn can_rect(mut c: Canvas, x: i64, y: i64, w: i64, h: i64, col: u32) {
+    let yy = y
+    while yy < y + h {
+        can_hline(mut c, x, x + w - 1i64, yy, col)
+        yy += 1i64
+    }
+}
+
+pub fn can_blend_rect(mut c: Canvas, x: i64, y: i64, w: i64, h: i64, col: u32, alpha: f64) {
+    let yy = y
+    while yy < y + h {
+        let xx = x
+        while xx < x + w {
+            can_blend(mut c, xx, yy, col, alpha)
+            xx += 1i64
+        }
+        yy += 1i64
+    }
+}
+
+pub fn can_frame(mut c: Canvas, x: i64, y: i64, w: i64, h: i64, col: u32) {
+    can_hline(mut c, x, x + w - 1i64, y, col)
+    can_hline(mut c, x, x + w - 1i64, y + h - 1i64, col)
+    can_vline(mut c, x, y, y + h - 1i64, col)
+    can_vline(mut c, x + w - 1i64, y, y + h - 1i64, col)
+}
+
+pub fn can_line(mut c: Canvas, x0: i64, y0: i64, x1: i64, y1: i64, col: u32) {
+    let dx = if x1 >= x0 { x1 - x0 } else { x0 - x1 }
+    let dy = if y1 >= y0 { y1 - y0 } else { y0 - y1 }
+    let sx = if x0 < x1 { 1i64 } else { -1i64 }
+    let sy = if y0 < y1 { 1i64 } else { -1i64 }
+    let err = dx - dy
+    let x = x0
+    let y = y0
+    loop {
+        can_px(mut c, x, y, col)
+        if x == x1 && y == y1 { break }
+        let e2 = err * 2i64
+        if e2 > -dy {
+            err -= dy
+            x += sx
+        }
+        if e2 < dx {
+            err += dx
+            y += sy
+        }
+    }
+}
+
+/// Filled ellipse centered at (cx, cy) with radii rx, ry.
+pub fn can_ellipse(mut c: Canvas, cx: i64, cy: i64, rx: i64, ry: i64, col: u32) {
+    if rx <= 0i64 || ry <= 0i64 { return }
+    let dy = -ry
+    while dy <= ry {
+        let t = 1.0 - (dy.to_f64() * dy.to_f64()) / (ry.to_f64() * ry.to_f64())
+        let half = if t <= 0.0 { 0i64 } else { (rx.to_f64() * t.sqrt()).to_i64() }
+        can_hline(mut c, cx - half, cx + half, cy + dy, col)
+        dy += 1i64
+    }
+}
+
+/// Filled circle; radius `r` may be fractional.
+pub fn can_disc(mut c: Canvas, cx: i64, cy: i64, r: f64, col: u32) {
+    if r <= 0.0 { return }
+    let ri = r.ceil().to_i64()
+    let dy = -ri
+    while dy <= ri {
+        let dx = -ri
+        while dx <= ri {
+            let d = (dx * dx + dy * dy).to_f64()
+            if d <= r * r {
+                can_px(mut c, cx + dx, cy + dy, col)
+            }
+            dx += 1i64
+        }
+        dy += 1i64
+    }
+}
+
+/// Soft round light: adds `col` with weight falling off from the center.
+pub fn can_glow(mut c: Canvas, cx: i64, cy: i64, r: f64, col: u32, strength: f64) {
+    if r <= 0.0 { return }
+    let ri = r.ceil().to_i64()
+    let dy = -ri
+    while dy <= ri {
+        let dx = -ri
+        while dx <= ri {
+            let d = (dx * dx + dy * dy).to_f64().sqrt() / r
+            if d < 1.0 {
+                let w = (1.0 - d) * (1.0 - d) * strength
+                can_add(mut c, cx + dx, cy + dy, col, w)
+            }
+            dx += 1i64
+        }
+        dy += 1i64
+    }
+}
+
+test "canvas clears, plots and clips" {
+    let c = can_new()
+    can_clear(mut c, 0x112233u32)
+    assert c.px.len() == NPIX && NPIX == 9600u64 && W == 120u64 && H == 80u64
+    assert can_get(c, 0i64, 0i64) == 0x112233u32
+    can_px(mut c, (W - 1u64).to_i64(), (H - 1u64).to_i64(), 0xffffffu32)
+    assert can_get(c, (W - 1u64).to_i64(), (H - 1u64).to_i64()) == 0xffffffu32
+    can_px(mut c, -1i64, 0i64, 0xffffffu32)
+    can_px(mut c, W.to_i64(), 0i64, 0xffffffu32)
+    assert can_get(c, W.to_i64(), 0i64) == 0u32
+    can_rect(mut c, 10i64, 10i64, 4i64, 3i64, 0x00ff00u32)
+    assert can_get(c, 10i64, 10i64) == 0x00ff00u32
+    assert can_get(c, 13i64, 12i64) == 0x00ff00u32
+    assert can_get(c, 14i64, 12i64) == 0x112233u32
+    can_blend(mut c, 0i64, 0i64, 0xffffffu32, 0.5)
+    assert can_get(c, 0i64, 0i64) == 0x889199u32
+    can_line(mut c, 0i64, 20i64, 10i64, 20i64, 0xff0000u32)
+    assert can_get(c, 5i64, 20i64) == 0xff0000u32
+    can_ellipse(mut c, 50i64, 40i64, 6i64, 3i64, 0x0000ffu32)
+    assert can_get(c, 50i64, 40i64) == 0x0000ffu32
+    assert can_get(c, 50i64, 43i64) == 0x0000ffu32
+    assert can_get(c, 50i64, 44i64) != 0x0000ffu32
+}

@@ -1,0 +1,285 @@
+/// Scripted showcase timeline for `dropet --demo` / `--shot` and the media generator.
+/// One 48-second loop: egg cracks and hatches -> baby pokes/feeds -> child plays and cleans ->
+/// teen grows into each adult form in turn (SANGUINE, CLOT, CURDLE) -> the drop falls asleep.
+/// Demo mode never touches the save file.
+namespace dropet
+
+pub const DEMO_PERIOD: f64 = 48.0
+
+fn demo_pet(base: f64) -> PetState {
+    let p = pet_new(base.to_i64(), 1u64)
+    p.hunger = 4.0
+    p.joy = 4.0
+    p
+}
+
+fn demo_toast(mut fx: PetFx, text: str, kind: u8, t: f64, at: f64) {
+    if t >= at && t < at + TOAST_SECS {
+        fx.toast = text.clone()
+        fx.toast_at = fx.t - (t - at)
+        fx.toast_kind = kind
+    }
+}
+
+/// Returns (pet, fx, sleeping) for a given timeline position. `at` may exceed the period.
+pub fn demo_view(at: f64) -> (PetState, PetFx, bool) {
+    let base = (at / DEMO_PERIOD).floor() * DEMO_PERIOD
+    let t = at - base
+    let p = demo_pet(base)
+    let fx = PetFx { t: at }
+    let sleeping = t >= 42.5
+
+    if t < 2.5 {
+        // ---- EGG: three pokes crack the shell; the third hatches (stage flips at 2.5) ----
+        p.stage = STAGE_EGG
+        let pokes = if t >= 1.70 { 2u64 } else if t >= 0.90 { 1u64 } else { 0u64 }
+        p.egg_pokes = pokes
+        fx.progress = (pokes.to_f64() + 0.08) / 3.0
+        if pokes == 2u64 { fx.poke_at = base + 1.70 }
+        else if pokes == 1u64 { fx.poke_at = base + 0.90 }
+        return (p, fx, false)
+    }
+
+    if t < 8.0 {
+        // ---- BABY: hatch pop, a poke, a meal, another poke; evolves at 8.0 ----
+        p.stage = STAGE_BABY
+        p.hunger = 3.4
+        p.joy = 3.8
+        p.bond = 12u64
+        fx.hatch_at = base + 2.5
+        fx.progress = 0.15 + 0.10 * (t - 2.5)
+        if t >= 4.0 { fx.poke_at = base + 4.0 }
+        if t >= 5.0 && t < 5.0 + FEED_TOTAL {
+            fx.feed_at = base + 5.0
+            fx.feed_ok = true
+            fx.progress = 0.35
+        }
+        demo_toast(mut fx, "HATCHED!", 0u8, t, 2.5)
+        demo_toast(mut fx, "SQUEAK", 0u8, t, 4.0)
+        demo_toast(mut fx, "YUM!", 1u8, t, 5.05)
+        if t >= 6.6 { fx.poke_at = base + 6.6 }
+        if t >= 5.5 { fx.orbit_at = base + 5.5 }
+        if t >= 8.0 - 0.0 && t < 7.0 { fx.toast = "" }
+        if t >= 7.4 { fx.orbit_at = base + 6.6 }
+        return (p, fx, false)
+    }
+
+    if t < 16.0 {
+        // ---- CHILD: feeds, plays the orb game (3 hits), cleans, evolves at 16.0 ----
+        p.stage = STAGE_CHILD
+        p.hunger = 3.6
+        p.joy = 3.6
+        p.bond = 36u64
+        fx.progress = 0.35
+        if t < 16.0 - EVOLVE_SECS {
+            fx.toast = ""
+        }
+        if t >= 9.0 { fx.poke_at = base + 9.0 }
+        if t >= 10.2 && t < 10.2 + FEED_TOTAL {
+            fx.feed_at = base + 10.2
+            fx.feed_ok = true
+        }
+        if t >= 11.6 { fx.poke_at = base + 11.6 }
+        demo_toast(mut fx, "SQUEAK", 0u8, t, 9.0)
+        demo_toast(mut fx, "YUM!", 1u8, t, 10.25)
+        demo_toast(mut fx, "HUGS!", 0u8, t, 11.6)
+        if t >= 12.0 && t < 15.3 {
+            fx.play_start = base + 12.0
+            fx.play_end = base + 15.3
+            fx.play_hits = if t >= 14.6 { 3u32 } else if t >= 13.8 { 2u32 } else if t >= 13.0 { 1u32 } else { 0u32 }
+            if t >= 14.6 { fx.hit_at = base + 14.6; fx.hit_ok = true }
+            else if t >= 13.8 { fx.hit_at = base + 13.8; fx.hit_ok = true }
+            else if t >= 13.0 { fx.hit_at = base + 13.0; fx.hit_ok = true }
+            if t >= 14.6 { fx.play_win = true; fx.orbit_at = base + 14.6; fx.progress = 0.55 }
+            // one poop on the ledge before the wash
+            p.poops = 1u8
+        } else if t >= 15.3 && t < 15.7 {
+            fx.play_start = base + 12.0
+            fx.play_end = base + 15.3
+            fx.play_hits = 3u32
+            fx.play_win = true
+            fx.orbit_at = base + 14.6
+            fx.progress = 0.55
+            p.poops = 1u8
+        } else if t >= 15.7 && t < 16.0 {
+            fx.clean_at = base + 15.7
+            fx.clean_had = 1u8
+            fx.orbit_at = base + 14.6
+            fx.progress = 0.62
+            p.poops = 0u8
+        }
+        demo_toast(mut fx, "WHEE!", 2u8, t, 15.3)
+        demo_toast(mut fx, "SPARKLE!", 2u8, t, 15.72)
+        if t >= 16.0 - EVOLVE_SECS {
+            fx.evolve_at = base + 16.0
+            fx.evolve_from = STAGE_CHILD
+            fx.evolve_to = STAGE_TEEN
+            fx.progress = 0.62 + 0.38 * clamp01((t - 14.5) / 1.5)
+        }
+        demo_toast(mut fx, "GREW UP!", 1u8, t, 16.0)
+        return (p, fx, false)
+    }
+
+    if t < 24.0 {
+        // ---- TEEN: taller drop; second evolution into the adult at 24.0 ----
+        p.stage = STAGE_TEEN
+        p.hunger = 3.8
+        p.joy = 4.0
+        p.bond = 80u64
+        fx.progress = 0.80 + 0.14 * clamp01((t - 16.0) / 8.0)
+        if t >= 18.2 { fx.poke_at = base + 18.2 }
+        demo_toast(mut fx, "SQUEAK", 0u8, t, 18.2)
+        if t >= 19.4 && t < 19.4 + FEED_TOTAL {
+            fx.feed_at = base + 19.4
+            fx.feed_ok = true
+        }
+        demo_toast(mut fx, "YUM!", 1u8, t, 19.45)
+        if t >= 20.4 { fx.orbit_at = base + 20.4 }
+        if t >= 21.6 { fx.poke_at = base + 21.6 }
+        demo_toast(mut fx, "HUGS!", 0u8, t, 21.6)
+        if t >= 24.0 - EVOLVE_SECS {
+            fx.evolve_at = base + 24.0
+            fx.evolve_from = STAGE_TEEN
+            fx.evolve_to = STAGE_ADULT
+            fx.progress = 0.92 + 0.08 * clamp01((t - 22.5) / 1.5)
+        }
+        demo_toast(mut fx, "SANGUINE!", 1u8, t, 24.0)
+        return (p, fx, false)
+    }
+
+    if t < 32.0 {
+        // ---- ADULT: SANGUINE (good care) ----
+        p.stage = STAGE_ADULT
+        p.form = FORM_SANGUINE
+        p.hunger = 4.0
+        p.joy = 4.0
+        p.bond = 120u64
+        p.mistakes = 0u64
+        fx.progress = 1.0
+        if t >= 24.0 && t < 24.0 + EVOLVE_SECS {
+            fx.evolve_at = base + 24.0
+            fx.evolve_from = STAGE_TEEN
+            fx.evolve_to = STAGE_ADULT
+        }
+        demo_toast(mut fx, "SANGUINE!", 1u8, t, 24.0)
+        let poke_t = if t >= 28.0 { 28.0 } else { 26.0 }
+        if t >= 26.0 { fx.poke_at = base + poke_t }
+        demo_toast(mut fx, "SQUEAK", 0u8, t, 26.0)
+        demo_toast(mut fx, "ROYALTY", 1u8, t, 28.2)
+        if t >= 28.0 { fx.orbit_at = base + 28.0 }
+        if t >= 32.0 - EVOLVE_SECS {
+            fx.evolve_at = base + 32.0
+            fx.evolve_from = STAGE_TEEN
+            fx.evolve_to = STAGE_ADULT
+        }
+        demo_toast(mut fx, "CLOT!", 1u8, t, 32.0)
+        return (p, fx, false)
+    }
+
+    if t < 37.0 {
+        // ---- ADULT: CLOT (normal care) ----
+        p.stage = STAGE_ADULT
+        p.form = FORM_CLOT
+        p.hunger = 3.6
+        p.joy = 3.8
+        p.bond = 110u64
+        p.mistakes = 2u64
+        fx.progress = 1.0
+        if t < 32.0 + EVOLVE_SECS {
+            fx.evolve_at = base + 32.0
+            fx.evolve_from = STAGE_TEEN
+            fx.evolve_to = STAGE_ADULT
+        }
+        demo_toast(mut fx, "CLOT!", 1u8, t, 32.0)
+        if t >= 33.6 { fx.poke_at = base + 33.6 }
+        demo_toast(mut fx, "SQUISH", 0u8, t, 33.6)
+        if t >= 34.4 && t < 34.4 + FEED_TOTAL {
+            fx.feed_at = base + 34.4
+            fx.feed_ok = true
+        }
+        demo_toast(mut fx, "YUM!", 1u8, t, 34.45)
+        if t >= 35.2 { fx.orbit_at = base + 35.2 }
+        if t >= 37.0 - EVOLVE_SECS {
+            fx.evolve_at = base + 37.0
+            fx.evolve_from = STAGE_TEEN
+            fx.evolve_to = STAGE_ADULT
+        }
+        demo_toast(mut fx, "CURDLE...", 3u8, t, 37.0)
+        return (p, fx, false)
+    }
+
+    if t < 42.5 {
+        // ---- ADULT: CURDLE (poor care) ----
+        p.stage = STAGE_ADULT
+        p.form = FORM_CURDLE
+        p.hunger = 1.2
+        p.joy = 0.9
+        p.bond = 70u64
+        p.mistakes = 6u64
+        fx.progress = 1.0
+        if t < 37.0 + EVOLVE_SECS {
+            fx.evolve_at = base + 37.0
+            fx.evolve_from = STAGE_TEEN
+            fx.evolve_to = STAGE_ADULT
+        }
+        demo_toast(mut fx, "CURDLE...", 3u8, t, 37.0)
+        if t >= 39.8 { fx.poke_at = base + 39.8 }
+        demo_toast(mut fx, "MRRP", 3u8, t, 39.8)
+        if t >= 40.6 { fx.orbit_at = base + 40.6 }
+        return (p, fx, false)
+    }
+
+    // ---- SLEEP (23:00-07:00, Zzz) ----
+    p.stage = STAGE_ADULT
+    p.form = FORM_SANGUINE
+    p.hunger = 3.0
+    p.joy = 3.2
+    p.bond = 120u64
+    fx.progress = 1.0
+    // fade to sleep: one last orbit before lights out
+    if t < 43.2 { fx.orbit_at = base + 42.9 }
+    return (p, fx, sleeping)
+}
+
+test "demo timeline walks every stage and the three adult forms" {
+    let (e, fxe, s0) = demo_view(0.5)
+    assert e.stage == STAGE_EGG && e.egg_pokes == 0u64 && !s0
+    let (e1, _, _) = demo_view(1.0)
+    assert e1.stage == STAGE_EGG && e1.egg_pokes == 1u64
+    let (b, fxb, _) = demo_view(3.0)
+    assert b.stage == STAGE_BABY && fxb.hatch_at == 2.5
+    let (c, fxc, _) = demo_view(14.0)
+    assert c.stage == STAGE_CHILD && fxc.play_start == 12.0 && fxc.play_hits == 2u32
+    let (c0, fxc0, _) = demo_view(12.5)
+    assert c0.stage == STAGE_CHILD && fxc0.play_hits == 0u32
+    let (c2, _, _) = demo_view(15.75)
+    assert c2.stage == STAGE_CHILD && c2.poops == 0u8
+    let (t, _, _) = demo_view(17.0)
+    assert t.stage == STAGE_TEEN
+    let (a, fxa, _) = demo_view(25.0)
+    assert a.stage == STAGE_ADULT && a.form == FORM_SANGUINE && fxa.progress == 1.0
+    let (cl, _, _) = demo_view(33.0)
+    assert cl.stage == STAGE_ADULT && cl.form == FORM_CLOT
+    let (cu, _, _) = demo_view(38.0)
+    assert cu.stage == STAGE_ADULT && cu.form == FORM_CURDLE && cu.mistakes == 6u64
+    let (sl, _, s1) = demo_view(45.0)
+    assert sl.stage == STAGE_ADULT && s1
+    // loops cleanly
+    let (l0, _, _) = demo_view(0.5 + DEMO_PERIOD)
+    assert l0.stage == STAGE_EGG && l0.egg_pokes == 0u64
+    // every 0.25s frame renders without panicking and the loop produces many distinct frames
+    let cv = can_new()
+    let i = 0i64
+    let prev_h = 0u64
+    let changes = 0i64
+    while i < 48i64 * 4i64 {
+        let at = i.to_f64() * 0.25
+        let (p, fx, sleeping) = demo_view(at)
+        render_frame(mut cv, p, fx, sleeping)
+        let h = canvas_hash(cv)
+        if h != prev_h { changes += 1i64 }
+        prev_h = h
+        i += 1i64
+    }
+    assert changes > 150i64
+}

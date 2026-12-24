@@ -1,0 +1,365 @@
+/// Terminal presentation: truecolor half-block cell rendering with differential updates,
+/// and the Kitty graphics protocol (PNG frames, chunked base64).
+namespace dropet
+
+// ---------------------------------------------------------------------------
+// half-block (fallback) renderer
+// ---------------------------------------------------------------------------
+
+pub struct TermGrid {
+    pub cols: u64
+    pub rows: u64
+    pub top: Vec<u32>
+    pub bottom: Vec<u32>
+}
+
+pub struct HalfScreen {
+    pub cols: u64 = 0u64
+    pub rows: u64 = 0u64
+    pub prev_top: Vec<u32> = Vec.new<u32>()
+    pub prev_bottom: Vec<u32> = Vec.new<u32>()
+    pub valid: bool = false
+}
+
+pub fn half_screen_new() -> HalfScreen {
+    HalfScreen {}
+}
+
+/// Maps the 120x80 canvas onto a character grid (each cell is one pixel wide and two pixels tall,
+/// drawn with U+2580). Integer scales fill as much as possible and center with a letterbox;
+/// terminals smaller than 120x40 columns fall back to nearest-neighbor fit.
+pub fn term_grid(c: Canvas, cols_in: u64, rows_in: u64) -> TermGrid {
+    let cols = if cols_in < 8u64 { 8u64 } else if cols_in > 500u64 { 500u64 } else { cols_in }
+    let rows = if rows_in < 4u64 { 4u64 } else if rows_in > 300u64 { 300u64 } else { rows_in }
+    let n = cols * rows
+    let top = Vec.with_capacity<u32>(n)
+    let bottom = Vec.with_capacity<u32>(n)
+    let i = 0u64
+    while i < n {
+        top.push(LETTERBOX)
+        bottom.push(LETTERBOX)
+        i += 1u64
+    }
+    let sw = cols / W
+    let sh = (rows * 2u64) / H
+    let s = if sw < sh { sw } else { sh }
+    let row = 0u64
+    if s >= 1u64 {
+        let out_w = W * s
+        let out_h = H * s
+        let x_off = (cols - out_w) / 2u64
+        let y_off = ((rows * 2u64) - out_h) / 2u64
+        while row < rows {
+            let yt = row * 2u64
+            let yb = yt + 1u64
+            let col = 0u64
+            while col < cols {
+                if col >= x_off && col < x_off + out_w {
+                    let sx = (col - x_off) / s
+                    let k = row * cols + col
+                    if yt >= y_off && yt < y_off + out_h {
+                        top[k] = c.px[((yt - y_off) / s) * W + sx]
+                    }
+                    if yb >= y_off && yb < y_off + out_h {
+                        bottom[k] = c.px[((yb - y_off) / s) * W + sx]
+                    }
+                }
+                col += 1u64
+            }
+            row += 1u64
+        }
+    } else {
+        // Terminal smaller than the logical canvas: nearest-neighbor fit to the full grid.
+        while row < rows {
+            let yt = row * 2u64
+            let yb = yt + 1u64
+            let syt = (yt * H) / (rows * 2u64)
+            let syb = (yb * H) / (rows * 2u64)
+            let col = 0u64
+            while col < cols {
+                let sx = (col * W) / cols
+                let k = row * cols + col
+                top[k] = c.px[std.num.min(syt, 63u64) * W + sx]
+                bottom[k] = c.px[std.num.min(syb, 63u64) * W + sx]
+                col += 1u64
+            }
+            row += 1u64
+        }
+    }
+    TermGrid { cols, rows, top, bottom }
+}
+
+fn push_fg(mut out: Vec<u8>, col: u32) {
+    out.push_str("\x1b[38;2;")
+    out.push_u64(col_r(col).to_u64())
+    out.push_byte(59u8)
+    out.push_u64(col_g(col).to_u64())
+    out.push_byte(59u8)
+    out.push_u64(col_b(col).to_u64())
+    out.push_byte(109u8)
+}
+
+fn push_bg(mut out: Vec<u8>, col: u32) {
+    out.push_str("\x1b[48;2;")
+    out.push_u64(col_r(col).to_u64())
+    out.push_byte(59u8)
+    out.push_u64(col_g(col).to_u64())
+    out.push_byte(59u8)
+    out.push_u64(col_b(col).to_u64())
+    out.push_byte(109u8)
+}
+
+const HALFBLOCK_GLYPH: [u8; 3] = [0xe2u8, 0x96u8, 0x80u8]
+
+/// Produces the byte stream that updates the terminal from the previous grid to this one.
+/// Returns an empty vector when nothing changed. A full repaint is chosen when more than
+/// ~30% of cells changed; otherwise only changed cells are addressed with cursor moves.
+pub fn halfblock_render(mut hs: HalfScreen, move g: TermGrid) -> Vec<u8> {
+    let out: Vec<u8> = Vec.with_capacity<u8>(4096u64)
+    let n = g.cols * g.rows
+    let can_diff = hs.valid && hs.cols == g.cols && hs.rows == g.rows && hs.prev_top.len() == n
+    let changed = 0u64
+    if can_diff {
+        let i = 0u64
+        while i < n {
+            if hs.prev_top[i] != g.top[i] || hs.prev_bottom[i] != g.bottom[i] { changed += 1u64 }
+            i += 1u64
+        }
+    } else {
+        changed = n
+    }
+    if changed == 0u64 { return out }
+    let full = !can_diff || changed * 100u64 > n * 30u64
+    let cur_fg: u32 = 0xff000000u32
+    let cur_bg: u32 = 0xff000000u32
+    if full {
+        let row = 0u64
+        while row < g.rows {
+            out.push_str("\x1b[${row + 1u64};1H")
+            let col = 0u64
+            while col < g.cols {
+                let k = row * g.cols + col
+                let t = g.top[k]
+                let b = g.bottom[k]
+                if t != cur_fg { push_fg(mut out, t); cur_fg = t }
+                if b != cur_bg { push_bg(mut out, b); cur_bg = b }
+                out.push_bytes(HALFBLOCK_GLYPH)
+                col += 1u64
+            }
+            row += 1u64
+        }
+    } else {
+        let cursor_set = false
+        let next_row = 0u64
+        let next_col = 0u64
+        let row = 0u64
+        while row < g.rows {
+            let col = 0u64
+            while col < g.cols {
+                let k = row * g.cols + col
+                let t = g.top[k]
+                let b = g.bottom[k]
+                if hs.prev_top[k] != t || hs.prev_bottom[k] != b {
+                    if !cursor_set || row != next_row || col != next_col {
+                        out.push_str("\x1b[${row + 1u64};${col + 1u64}H")
+                    }
+                    if t != cur_fg { push_fg(mut out, t); cur_fg = t }
+                    if b != cur_bg { push_bg(mut out, b); cur_bg = b }
+                    out.push_bytes(HALFBLOCK_GLYPH)
+                    cursor_set = true
+                    next_row = row
+                    next_col = col + 1u64
+                }
+                col += 1u64
+            }
+            row += 1u64
+        }
+    }
+    hs.prev_top = g.top
+    hs.prev_bottom = g.bottom
+    hs.cols = g.cols
+    hs.rows = g.rows
+    hs.valid = true
+    out
+}
+
+/// Forces the next half-block update to repaint every cell.
+pub fn half_screen_invalidate(mut hs: HalfScreen) {
+    hs.valid = false
+}
+
+// ---------------------------------------------------------------------------
+// Kitty graphics protocol
+// ---------------------------------------------------------------------------
+
+const B64_ALPHABET: str = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+
+fn b64_char(v: u32) -> u8 {
+    std.text.byte(B64_ALPHABET, (v & 63u32).to_u64())
+}
+
+/// Standard base64 with '=' padding, appended straight to `out`.
+fn push_b64(mut out: Vec<u8>, data: [u8]) {
+    let i = 0u64
+    let n = data.len()
+    while i + 2u64 < n {
+        let a = data[i].to_u32()
+        let b = data[i + 1u64].to_u32()
+        let c = data[i + 2u64].to_u32()
+        out.push_byte(b64_char(a >> 2u32))
+        out.push_byte(b64_char((a << 4u32) | (b >> 4u32)))
+        out.push_byte(b64_char((b << 2u32) | (c >> 6u32)))
+        out.push_byte(b64_char(c))
+        i += 3u64
+    }
+    let rem = n - i
+    if rem == 1u64 {
+        let a = data[i].to_u32()
+        out.push_byte(b64_char(a >> 2u32))
+        out.push_byte(b64_char(a << 4u32))
+        out.push_byte(61u8)
+        out.push_byte(61u8)
+    } else if rem == 2u64 {
+        let a = data[i].to_u32()
+        let b = data[i + 1u64].to_u32()
+        out.push_byte(b64_char(a >> 2u32))
+        out.push_byte(b64_char((a << 4u32) | (b >> 4u32)))
+        out.push_byte(b64_char(b << 2u32))
+        out.push_byte(61u8)
+    }
+}
+
+/// Builds one complete Kitty graphics transmission (`a=T`, PNG `f=100`, quiet) that replaces
+/// image 1 at placement 1, scaled into `cols` x `rows` cells at terminal cell (row0, col0),
+/// then restores the cursor to the image's top-left (harmless).
+pub fn kitty_frame(c: Canvas, scale: u64, cols: u64, rows: u64, row0: u64, col0: u64) -> Vec<u8> {
+    let s = if scale < 1u64 { 1u64 } else { scale }
+    let w = (W * s).to_u32()
+    let h = (H * s).to_u32()
+    // Fast deflate for the live loop: a few KB more per frame, a fraction of the CPU.
+    let png = png_encode_canvas_level(c, s, 4u8)
+    let out: Vec<u8> = Vec.with_capacity<u8>(png.len() + 256u64)
+    out.push_str("\x1b[${row0};${col0}H")
+    // Raw chunks of 3072 bytes encode to exactly 4096 base64 characters without padding
+    // until the final chunk, as the Kitty chunked-transfer rules require.
+    let raw_per = 3072u64
+    let total = png.len()
+    let off = 0u64
+    let first = true
+    while off < total {
+        let end = if off + raw_per < total { off + raw_per } else { total }
+        let more = if end < total { 1u64 } else { 0u64 }
+        if first {
+            out.push_str("\x1b_Ga=T,f=100,i=1,p=1,q=1,C=1,c=${cols},r=${rows},s=${w},v=${h},m=${more};")
+            first = false
+        } else {
+            out.push_str("\x1b_Gm=${more};")
+        }
+        push_b64(mut out, png[off..end])
+        out.push_str("\x1b\\")
+        off = end
+    }
+    out
+}
+
+/// The Kitty query used to detect graphics support: a 1x1 RGB transmit-and-display query.
+pub fn kitty_probe() -> str {
+    "\x1b_Gi=31,s=1,v=1,a=q,t=d,f=24;AAAA\x1b\\"
+}
+
+/// True when the input bytes contain a Kitty graphics reply (e.g. ESC_Gi=31;OK ESC\\).
+pub fn kitty_reply_ok(bytes: [u8]) -> bool {
+    if bytes.len() < 6u64 { return false }
+    let i = 0u64
+    while i + 5u64 < bytes.len() {
+        if bytes[i] == 27u8 && bytes[i + 1u64] == 95u8 && bytes[i + 2u64] == 'G' {
+            // Look for ";OK" shortly after.
+            let stop = std.num.min(i + 24u64, bytes.len())
+            let j = i + 3u64
+            while j + 2u64 < stop {
+                if bytes[j] == ';' && bytes[j + 1u64] == 'O' && bytes[j + 2u64] == 'K' { return true }
+                j += 1u64
+            }
+        }
+        i += 1u64
+    }
+    false
+}
+
+/// Terminal enter/leave sequences.
+pub fn term_enter(alt: bool) -> str {
+    if alt { "\x1b[?1049h\x1b[?25l\x1b[2J\x1b[H" } else { "\x1b[?25l\x1b[2J\x1b[H" }
+}
+
+pub fn term_leave(kitty: bool, alt: bool) -> str {
+    let s = "\x1b[0m"
+    if kitty { s.push("\x1b_Ga=d,d=A\x1b\\") }
+    if alt { s.push("\x1b[?1049l") }
+    s.push("\x1b[?25h")
+    s
+}
+
+test "term grid: integer scale centers and letterboxes" {
+    let c = can_new()
+    can_clear(mut c, 0x102030u32)
+    can_px(mut c, 0i64, 0i64, 0xff0000u32)
+    // 140x48 terminal: s = min(140/120, 96/80) = 1 -> 120x40 cells centered: x_off 10, y_off 4 rows.
+    let g = term_grid(c, 140u64, 48u64)
+    assert g.cols == 140u64 && g.rows == 48u64
+    assert g.top.len() == 140u64 * 48u64
+    // Letterbox corner is dark.
+    assert g.top[0] == LETTERBOX
+    // Logical (0,0) lands at cell col 10, row 4 (top half).
+    assert g.top[4u64 * 140u64 + 10u64] == 0xff0000u32
+    assert g.top[4u64 * 140u64 + 11u64] == 0x102030u32
+    // Next row of cells shows the second logical pixel row (not the first).
+    assert g.top[5u64 * 140u64 + 10u64] == 0x102030u32
+    // Scaled 2x on a big terminal: 260x100 -> s = min(2, 200/80=2) = 2.
+    let g2 = term_grid(c, 260u64, 100u64)
+    // 240x80 cells... (120*2 x 80*2 half-cells) centered: x_off 10, y_off 10 rows.
+    assert g2.top[10u64 * 260u64 + 10u64] == 0xff0000u32
+    assert g2.top[10u64 * 260u64 + 11u64] == 0xff0000u32 // scaled 2x wide
+    assert g2.bottom[10u64 * 260u64 + 10u64] == 0xff0000u32 // scaled 2x tall (bottom half of the cell)
+    assert g2.top[11u64 * 260u64 + 10u64] == 0x102030u32 // logical row 1 starts at cell row 11
+}
+
+test "halfblock: first frame is full, identical frame is empty, sparse diff touches only changed cells" {
+    let c = can_new()
+    can_clear(mut c, 0x112233u32)
+    let hs = half_screen_new()
+    let g = term_grid(c, 20u64, 20u64) // smaller than 120x40 -> fit mode
+    let out = halfblock_render(mut hs, g)
+    assert out.len() > 1000u64
+    // Same canvas again: nothing to send.
+    let g_same = term_grid(c, 20u64, 20u64)
+    let out2 = halfblock_render(mut hs, g_same)
+    assert out2.len() == 0u64
+    // Change one source pixel; only one cell should be addressed.
+    can_px(mut c, 0i64, 0i64, 0xffffffu32)
+    let g3 = term_grid(c, 20u64, 20u64)
+    let out3 = halfblock_render(mut hs, g3)
+    assert out3.len() > 10u64 && out3.len() < 200u64
+    // It contains a cursor move to row 1 col 1 and the half-block glyph.
+    let text: str = std.text.from_utf8_slice(out3.view_of()) ?? ""
+    let has_glyph = false
+    let q = 0u64
+    while q + 2u64 < out3.len() {
+        if out3[q] == 0xe2u8 && out3[q + 1u64] == 0x96u8 && out3[q + 2u64] == 0x80u8 { has_glyph = true }
+        q += 1u64
+    }
+    assert text.contains("\x1b[1;1H") && has_glyph
+}
+
+test "kitty frame: query, reply detection and chunked png payload" {
+    assert kitty_probe().contains("a=q")
+    assert kitty_reply_ok(b"\x1b_Gi=31;OK\x1b\\")
+    assert !kitty_reply_ok(b"\x1b[?1;2c")
+    let c = can_new()
+    can_clear(mut c, 0x334455u32)
+    let frame = kitty_frame(c, 1u64, 24u64, 16u64, 2u64, 3u64)
+    let text: str = std.text.from_utf8_slice(frame.view_of()) ?? ""
+    assert text.starts_with("\x1b[2;3H\x1b_Ga=T,f=100,i=1,p=1,q=1,C=1,c=24,r=16,s=120,v=80,m=")
+    assert text.ends_with("\x1b\\")
+    // The payload is a PNG (base64 of the first 3072 bytes starts with iVBORw).
+    assert text.contains(";iVBORw")
+}

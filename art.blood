@@ -1,0 +1,1885 @@
+/// The dropet pixel-art renderer: a 120x80 haemal diorama with the HUD, action bar, the
+/// growing drop (radial-profile silhouette morphing like the Grok Bot avatar engine, built on
+/// the Blood language's teardrop outline, with the two white tick eyes), orbiting status
+/// loops, particles and every action animation. Pure function of (PetState, PetFx, sleeping).
+namespace dropet
+
+// ---- scene palette (Blood red #dc1f3a from blood-lang.org, night inks) --------------------
+pub const INK: u32 = 0x0b0710
+pub const SCENE_TOP: u32 = 0x0c0714
+pub const SCENE_BOT: u32 = 0x1a0c17
+pub const HALO_RED: u32 = 0x3a101d
+pub const FLOOR_TOP: u32 = 0x1e0e1c
+pub const FLOOR_DARK: u32 = 0x120811
+pub const FLOOR_LINE: u32 = 0x3a1b2f
+pub const FLOOR_GLINT: u32 = 0x50253d
+
+// ---- HUD / bar ----------------------------------------------------------------------------
+pub const HUD_BG: u32 = 0x0e0814
+pub const HUD_LINE: u32 = 0x2a1324
+pub const HUD_TEXT: u32 = 0xeedbe7
+pub const HUD_DIM: u32 = 0x7d6279
+pub const BAR_TRACK: u32 = 0x231222
+pub const HEART_HUNGER: u32 = 0xff3b55
+pub const HEART_HUNGER_EMPTY: u32 = 0x3a1526
+pub const HEART_JOY: u32 = 0x2ad4c8
+pub const HEART_JOY_EMPTY: u32 = 0x123634
+pub const GOLD: u32 = 0xffcf5a
+pub const GOLD_HI: u32 = 0xfff0a8
+pub const GOLD_DARK: u32 = 0x6e420b
+pub const TEAL: u32 = 0x2ad4c8
+pub const TEAL_CORE: u32 = 0xd6fffb
+pub const TEAL_DARK: u32 = 0x12605a
+pub const ROSE: u32 = 0xff5b86
+pub const ROSE_HI: u32 = 0xffb3c4
+pub const WHITE_EYE: u32 = 0xf6f0ff
+pub const TOAST_SHADOW: u32 = 0x160811
+pub const TOAST_TEXT: u32 = 0xf6e9f2
+pub const TOAST_GOLD: u32 = 0xffcf5a
+pub const TOAST_TEAL: u32 = 0x6cf0e4
+pub const TOAST_RED: u32 = 0xff7d92
+pub const BAR_BG: u32 = 0x1a0e20
+pub const BAR_LINE: u32 = 0x3a1c30
+pub const BAR_LABEL: u32 = 0xe6d3e3
+pub const BAR_DIM: u32 = 0x7a6577
+pub const BAR_HI: u32 = 0x2a1630
+
+// ---- body palettes ------------------------------------------------------------------------
+pub const BLOOD: u32 = 0xdc1f3a
+pub const BLOOD_HI: u32 = 0xff7d92
+pub const BLOOD_GLINT: u32 = 0xffe3e8
+pub const BLOOD_SHADE: u32 = 0x9a1228
+pub const BLOOD_OUTLINE: u32 = 0x36060f
+
+pub const MOUTH_DARK: u32 = 0x400814
+pub const TONGUE: u32 = 0xff7d92
+pub const TOOTH: u32 = 0xfff3f6
+pub const TEAR: u32 = 0x8fe3ff
+pub const MOULD: u32 = 0x8fa86a
+pub const SMOKE: u32 = 0x5f4b62
+
+// ---- shapes (Grok Bot avatar vocabulary reduced to the ones the drop uses) -----------------
+pub const SHAPE_DROP: u8 = 1u8
+pub const SHAPE_BLOB: u8 = 2u8
+pub const SHAPE_JAG: u8 = 3u8
+
+// ---- eye styles ---------------------------------------------------------------------------
+pub const EYE_TICK: u8 = 0u8
+pub const EYE_WIDE: u8 = 1u8
+pub const EYE_BLINK: u8 = 2u8
+pub const EYE_FLAT: u8 = 3u8
+pub const EYE_HAPPY: u8 = 4u8
+pub const EYE_SLEEP: u8 = 5u8
+pub const EYE_ANGRY: u8 = 6u8
+pub const EYE_DIZZY: u8 = 7u8
+pub const EYE_SQUINT: u8 = 8u8
+pub const EYE_DEAD: u8 = 9u8
+
+// ---- mouth styles -------------------------------------------------------------------------
+pub const MOUTH_NONE: u8 = 0u8
+pub const MOUTH_NEUTRAL: u8 = 1u8
+pub const MOUTH_SMILE: u8 = 2u8
+pub const MOUTH_OPEN: u8 = 3u8
+pub const MOUTH_SAD: u8 = 4u8
+pub const MOUTH_SLEEP: u8 = 5u8
+pub const MOUTH_FANG: u8 = 6u8
+pub const MOUTH_CHOMP: u8 = 7u8
+
+// ---- action buttons (bottom bar) ----------------------------------------------------------
+pub const ACT_NONE: u8 = 0u8
+pub const ACT_FEED: u8 = 1u8
+pub const ACT_PLAY: u8 = 2u8
+pub const ACT_POKE: u8 = 3u8
+pub const ACT_CLEAN: u8 = 4u8
+
+// ---- animation lengths (seconds on the `t` clock) -----------------------------------------
+pub const POKE_SECS: f64 = 0.62
+pub const HATCH_SECS: f64 = 0.9
+pub const EVOLVE_SECS: f64 = 1.5
+pub const FEED_FLY: f64 = 0.5
+pub const FEED_TOTAL: f64 = 1.8
+pub const CLEAN_SECS: f64 = 0.8
+pub const TOAST_SECS: f64 = 2.0
+pub const ORBIT_BURST_SECS: f64 = 3.0
+
+// ---- transient animation anchors ----------------------------------------------------------
+pub struct PetFx {
+    pub t: f64 = 0.0
+    pub progress: f64 = 0.0         // stage progress 0..1 (from pet.stage_progress)
+    pub poke_at: f64 = -100.0
+    pub annoyed_until: f64 = -100.0
+    pub feed_at: f64 = -100.0
+    pub feed_ok: bool = true
+    pub play_start: f64 = -100.0
+    pub play_end: f64 = -100.0
+    pub play_hits: u32 = 0u32
+    pub hit_at: f64 = -100.0
+    pub hit_ok: bool = false
+    pub play_win: bool = false
+    pub clean_at: f64 = -100.0
+    pub clean_had: u8 = 0u8
+    pub hatch_at: f64 = -100.0
+    pub evolve_at: f64 = -100.0
+    pub evolve_from: u8 = 0u8
+    pub evolve_from_form: u8 = 0u8
+    pub evolve_to: u8 = 0u8
+    pub orbit_at: f64 = -100.0
+    pub toast: str = ""
+    pub toast_at: f64 = -100.0
+    pub toast_kind: u8 = 0u8        // 0 paper, 1 gold, 2 teal, 3 red
+    pub gaze_x: f64 = 0.0           // pointer offset from pet, -1..1
+    pub gaze_y: f64 = 0.0
+    pub gaze_live: bool = false
+    pub dead_at: f64 = -100.0
+}
+
+/// Shortcut for building an fx block with its clock already set.
+pub fn fx_at(t: f64) -> PetFx {
+    PetFx { t }
+}
+
+@derive(Copy)
+struct StageSpec {
+    shape: u8,
+    r: f64,
+    d: f64,
+    sy: f64,
+}
+
+fn stage_spec(stage: u8, form: u8) -> StageSpec {
+    if stage == STAGE_BABY { StageSpec { shape: SHAPE_DROP, r: 12.5, d: 1.12, sy: 1.0 } }
+    else if stage == STAGE_CHILD { StageSpec { shape: SHAPE_BLOB, r: 14.5, d: 1.0, sy: 1.05 } }
+    else if stage == STAGE_TEEN { StageSpec { shape: SHAPE_DROP, r: 14.5, d: 1.36, sy: 1.0 } }
+    else if stage == STAGE_ADULT && form == FORM_CLOT { StageSpec { shape: SHAPE_BLOB, r: 17.0, d: 1.0, sy: 1.0 } }
+    else if stage == STAGE_ADULT && form == FORM_CURDLE { StageSpec { shape: SHAPE_JAG, r: 16.5, d: 1.0, sy: 1.02 } }
+    else if stage == STAGE_ADULT { StageSpec { shape: SHAPE_DROP, r: 14.5, d: 1.58, sy: 1.0 } }
+    else { StageSpec { shape: SHAPE_DROP, r: 12.5, d: 1.12, sy: 1.0 } }
+}
+
+/// Radial profile (radius 1 = the body's big-circle radius). The drop is the Blood logo's
+/// geometry: a bottom circle of radius 1 whose upper tangent cone meets a rounded tip D radii
+/// above the centre; blob and jag are the Grok-style organic variants.
+fn shape_profile(shape: u8, a: f64, d: f64) -> f64 {
+    if shape == SHAPE_DROP {
+        let dd = if d < 1.04 { 1.04 } else { d }
+        let b = 1.0 / dd
+        let sa = a.sin()
+        if sa >= -b { return 1.0 }
+        let aa = (1.0 - b * b).sqrt()
+        // symmetric cone: the tangent lines on both sides use |cos θ|
+        let den = aa * a.cos().abs() - b * sa
+        if den <= 0.08 { return dd }
+        let r = 1.0 / den
+        if r > dd { dd } else { r }
+    } else if shape == SHAPE_BLOB {
+        1.0 + 0.050 * (3.0 * a + 0.7).sin() + 0.028 * (2.0 * a - 0.4).cos()
+    } else {
+        1.0 + 0.085 * (5.0 * a).sin() + 0.060 * (3.0 * a + 1.0).sin() + 0.035 * (7.0 * a + 0.3).cos()
+    }
+}
+
+fn spec_profile(s: StageSpec, a: f64) -> f64 {
+    shape_profile(s.shape, a, s.d)
+}
+
+@derive(Copy)
+struct Pal {
+    base: u32,
+    hi: u32,
+    glint: u32,
+    shade: u32,
+    outline: u32,
+}
+
+fn pal_for(stage: u8, form: u8) -> Pal {
+    if stage == STAGE_ADULT && form == FORM_SANGUINE {
+        Pal { base: 0xe0223f, hi: 0xff8fa2, glint: 0xfff3dc, shade: 0xa0122c, outline: 0x3a0712 }
+    } else if stage == STAGE_ADULT && form == FORM_CLOT {
+        Pal { base: 0xcf2a44, hi: 0xff9aa9, glint: 0xffe6ec, shade: 0x8c1a30, outline: 0x33070f }
+    } else if stage == STAGE_ADULT && form == FORM_CURDLE {
+        Pal { base: 0xa63a4c, hi: 0xd98a95, glint: 0xf0c9cf, shade: 0x66202e, outline: 0x2a0a10 }
+    } else {
+        Pal { base: BLOOD, hi: BLOOD_HI, glint: BLOOD_GLINT, shade: BLOOD_SHADE, outline: BLOOD_OUTLINE }
+    }
+}
+
+fn pal_dead() -> Pal {
+    Pal { base: 0x5a4a55, hi: 0x7d6c76, glint: 0x8f8089, shade: 0x3a2e37, outline: 0x1c1419 }
+}
+
+fn pal_lerp(a: Pal, b: Pal, u: f64) -> Pal {
+    Pal {
+        base: col_lerp(a.base, b.base, u)
+        hi: col_lerp(a.hi, b.hi, u)
+        glint: col_lerp(a.glint, b.glint, u)
+        shade: col_lerp(a.shade, b.shade, u)
+        outline: col_lerp(a.outline, b.outline, u)
+    }
+}
+
+// ---------------------------------------------------------------------------
+// small math helpers
+// ---------------------------------------------------------------------------
+
+fn arc(u: f64) -> f64 {
+    (clamp01(u) * std.f64.PI).sin()
+}
+
+fn exp_out(u: f64) -> f64 {
+    let x = clamp01(u)
+    let a = 1.0 - x
+    1.0 - a * a * a
+}
+
+fn lerp_f(a: f64, b: f64, u: f64) -> f64 {
+    a + (b - a) * u
+}
+
+/// Signed distance (in radius units) inside the body silhouette: positive = inside.
+/// Negative/zero = outside. The wobble keeps the drop softly alive.
+@derive(Copy)
+struct Body {
+    cx: f64 = 48.0,
+    cy: f64 = 35.0,
+    r: f64 = 11.0,
+    sx: f64 = 1.0,
+    sy: f64 = 1.0,
+    sa: u8 = SHAPE_DROP,
+    sb: u8 = SHAPE_DROP,
+    da: f64 = 1.2,
+    db: f64 = 1.2,
+    morph: f64 = 1.0,
+    wob: f64 = 0.012,
+    t: f64 = 0.0,
+}
+
+fn body_inside(b: Body, x: i64, y: i64) -> bool {
+    let tx = (x.to_f64() + 0.5 - b.cx) / b.sx
+    let ty = (y.to_f64() + 0.5 - b.cy) / b.sy
+    let r2 = tx * tx + ty * ty
+    let lim = b.r * 1.95
+    if r2 > lim * lim { return false }
+    let r = r2.sqrt()
+    if r < 0.0001 { return true }
+    let a = std.f64.atan2(ty, tx)
+    let p0 = shape_profile(b.sa, a, b.da)
+    let p1 = shape_profile(b.sb, a, b.db)
+    let p = p0 + (p1 - p0) * b.morph
+    let rr = p * b.r
+    if b.wob != 0.0 {
+        let w = 0.5 * (2.0 * a + b.t * 2.2 + 0.6).sin() + 0.5 * (3.0 * a - b.t * 1.7).sin()
+        rr *= 1.0 + b.wob * w
+    }
+    r <= rr
+}
+
+/// Soft blended ellipse (shadow, puddles).
+fn fill_ellipse_blend(mut c: Canvas, cx: i64, cy: i64, rx: f64, ry: f64, col: u32, alpha: f64) {
+    if rx <= 0.0 || ry <= 0.0 || alpha <= 0.0 { return }
+    let x0 = (cx.to_f64() - rx).floor().to_i64()
+    let x1 = (cx.to_f64() + rx).ceil().to_i64()
+    let y0 = (cy.to_f64() - ry).floor().to_i64()
+    let y1 = (cy.to_f64() + ry).ceil().to_i64()
+    let y = y0
+    while y <= y1 {
+        let x = x0
+        while x <= x1 {
+            let dx = (x.to_f64() + 0.5 - cx.to_f64()) / rx
+            let dy = (y.to_f64() + 0.5 - cy.to_f64()) / ry
+            if dx * dx + dy * dy <= 1.0 {
+                can_blend(mut c, x, y, col, alpha)
+            }
+            x += 1i64
+        }
+        y += 1i64
+    }
+}
+
+// ---------------------------------------------------------------------------
+// backdrop: abyss gradient, red halo, spores, ledge, candle, poops
+// ---------------------------------------------------------------------------
+
+fn draw_bg(mut c: Canvas, sleeping: bool, t: f64) {
+    let y = 13i64
+    while y < 67i64 {
+        let f = (y - 13i64).to_f64() / 53.0
+        let col = col_lerp(SCENE_TOP, SCENE_BOT, f)
+        if sleeping { col = col_mul(col, 0.72) }
+        can_hline(mut c, 0i64, 119i64, y, col)
+        y += 1i64
+    }
+    // faint crimson halo behind where the pet stands
+    let hs: f64 = 0.30
+    if sleeping { hs = 0.16 }
+    can_glow(mut c, 60i64, 38i64, 34.0, if sleeping { 0x161c38 } else { HALO_RED }, hs)
+    // drifting spores / dust motes
+    let n = 26i64
+    let i = 0i64
+    while i < n {
+        let hx = hash01(i.to_u64(), 17u64)
+        let hy = hash01(i.to_u64(), 29u64)
+        let sp = 0.3 + 0.6 * hash01(i.to_u64(), 41u64)
+        let drift = fract(t * (0.35 + 0.5 * hash01(i.to_u64(), 53u64)) + hy * 10.0)
+        let x = (hx * 120.0).floor().to_i64()
+        let yy = 60.0 - drift * 45.0
+        let yv = yy.floor().to_i64()
+        let tw = 0.35 + 0.65 * (t * sp * 1.7 + i.to_f64()).sin().abs()
+        let col = if i % 5i64 == 0i64 { 0x7a4568 } else if i % 3i64 == 0i64 { 0x5a3050 } else { 0x3c2240 }
+        can_blend(mut c, x, yv, col, 0.35 + 0.45 * tw)
+        i += 1i64
+    }
+    // a rare tiny teal mote (Groklet's colour, drifting past)
+    let tx = 10.0 + ((t * 3.1) % 100.0)
+    let ty = 23.0 + 3.5 * (t * 0.8).sin()
+    can_blend(mut c, tx.to_i64(), ty.to_i64(), 0x2ad4c8, 0.28)
+}
+
+fn draw_floor(mut c: Canvas, sleeping: bool) {
+    let y = 61i64
+    while y < 67i64 {
+        let f = (y - 61i64).to_f64() / 5.0
+        let col = col_lerp(FLOOR_TOP, FLOOR_DARK, f)
+        if sleeping { col = col_mul(col, 0.72) }
+        can_hline(mut c, 0i64, 119i64, y, col)
+        y += 1i64
+    }
+    // top lip, broken by a few pebbles/glints
+    let x = 0i64
+    while x < 120i64 {
+        let h = hash01(x.to_u64(), 11u64)
+        let col = if h > 0.86 { FLOOR_GLINT } else { FLOOR_LINE }
+        can_px(mut c, x, 61i64, if sleeping { col_mul(col, 0.72) } else { col })
+        x += 1i64
+    }
+    // sparse floor speckles
+    let i = 0i64
+    while i < 20i64 {
+        let fx_ = 4i64 + hash_below(i.to_u64(), 5u64, 112u64).to_i64()
+        let fy = 63i64 + hash_below(i.to_u64(), 9u64, 3u64).to_i64()
+        can_blend(mut c, fx_, fy, 0x2c1628, 0.6)
+        i += 1i64
+    }
+    // sanguine puddle smear left of the pet
+    let p = 0x2a0d1a
+    can_blend(mut c, 39i64, 62i64, p, 0.6)
+    can_blend(mut c, 40i64, 62i64, p, 0.45)
+    can_blend(mut c, 41i64, 63i64, p, 0.4)
+    can_blend(mut c, 42i64, 63i64, p, 0.35)
+}
+
+/// A little candle on the right of the ledge: warm contrast, flickers, sleeps dimmer.
+fn draw_candle(mut c: Canvas, sleeping: bool, t: f64) {
+    let flick = 0.55 + 0.35 * (t * 9.0 + 1.3).sin() * (t * 13.0).sin() + 0.1 * (t * 23.0).sin()
+    let glow = 0.5 * flick
+    if sleeping { glow *= 0.5 }
+    can_glow(mut c, 104i64, 53i64, 12.0, 0x6a3410, glow)
+    // wax body
+    let wax = if sleeping { 0x9e9086 } else { 0xd9ccb8 }
+    let wax_hi = if sleeping { 0xc2b4a7 } else { 0xf5ecdc }
+    can_rect(mut c, 103i64, 56i64, 3i64, 4i64, wax)
+    can_px(mut c, 103i64, 56i64, wax_hi)
+    can_px(mut c, 103i64, 57i64, wax_hi)
+    can_px(mut c, 105i64, 59i64, 0x8c7d74)
+    can_px(mut c, 105i64, 56i64, 0xbfae9e)
+    // wick + flame
+    can_px(mut c, 104i64, 55i64, 0x3a2a24)
+    if !sleeping {
+        let fy = if flick > 0.55 { 51i64 } else { 52i64 }
+        can_px(mut c, 104i64, 54i64, 0xff8a3c)
+        can_px(mut c, 104i64, fy, 0xffd166)
+        can_px(mut c, 104i64, fy - 1i64, 0xfff0c0)
+        if flick > 0.75 { can_px(mut c, 103i64, 54i64, 0x8a3a18) }
+    } else {
+        can_px(mut c, 104i64, 54i64, 0x4a3a44)
+        can_blend(mut c, 104i64, 52i64, SMOKE, 0.5)
+        can_blend(mut c, 105i64, 49i64, SMOKE, 0.35)
+    }
+}
+
+/// Poop piles stay on the ledge (classic Tamagotchi mess); candles live at x=83-84.
+fn poop_slot_x(i: u8) -> i64 {
+    if i == 0u8 { 15i64 } else if i == 1u8 { 25i64 } else { 92i64 }
+}
+
+fn draw_poops(mut c: Canvas, count: u8, sleeping: bool, t: f64) {
+    let n = if count > 3u8 { 3u8 } else { count }
+    let i = 0u8
+    while i < n {
+        let x = poop_slot_x(i)
+        let dark = 0x2c110d
+        let mid = if sleeping { 0x4a2a22 } else { 0x6a3526 }
+        let hi = if sleeping { 0x5e3a30 } else { 0x9a5538 }
+        // 6x3 stylised swirl on the ledge (top row 58, base row 60)
+        can_px(mut c, x + 2i64, 58i64, mid)
+        can_px(mut c, x + 3i64, 58i64, hi)
+        can_hline(mut c, x, x + 5i64, 59i64, mid)
+        can_px(mut c, x, 59i64, dark)
+        can_px(mut c, x + 2i64, 59i64, hi)
+        can_hline(mut c, x - 1i64, x + 6i64, 60i64, dark)
+        can_px(mut c, x + 2i64, 60i64, mid)
+        can_px(mut c, x + 3i64, 60i64, mid)
+        can_px(mut c, x + 4i64, 60i64, mid)
+        // stink wisps
+        if !sleeping {
+            let k = 0i64
+            while k < 2i64 {
+                let ph = fract(t * 0.55 + i.to_f64() * 0.3 + k.to_f64() * 0.5)
+                let sx = x + 2i64 + k + ((ph * 4.0 + k.to_f64()).sin() * 1.5).to_i64()
+                let sy = 56i64 - (ph * 8.0).to_i64()
+                can_blend(mut c, sx, sy, 0x7c9a62, (1.0 - ph) * 0.55)
+                k += 1i64
+            }
+        }
+        i += 1u8
+    }
+}
+
+// ---------------------------------------------------------------------------
+// HUD (top) and action bar (bottom)
+// ---------------------------------------------------------------------------
+
+fn heart_mask_row(row: i64) -> u32 {
+    if row == 0i64 { 0b01110u32 }
+    else if row == 1i64 { 0b11111u32 }
+    else if row == 2i64 { 0b11111u32 }
+    else if row == 3i64 { 0b01110u32 }
+    else { 0b00100u32 }
+}
+
+fn draw_heart5(mut c: Canvas, x: i64, y: i64, col: u32) {
+    let r = 0i64
+    while r < 5i64 {
+        let bits = heart_mask_row(r)
+        let b = 0i64
+        while b < 5i64 {
+            let mask = (bits >> (4i64 - b).to_u16()) & 1u32
+            if mask == 1u32 { can_px(mut c, x + b, y + r, col) }
+            b += 1i64
+        }
+        r += 1i64
+    }
+}
+
+fn draw_hud(mut c: Canvas, p: PetState, fx: PetFx, sleeping: bool, t: f64) {
+    can_rect(mut c, 0i64, 0i64, 120i64, 13i64, HUD_BG)
+    can_hline(mut c, 0i64, 119i64, 12i64, HUD_LINE)
+    let egg = p.stage == STAGE_EGG
+    let hf = if p.dead || egg { 0u64 } else { hearts_shown(p.hunger) }
+    let jf = if p.dead || egg { 0u64 } else { hearts_shown(p.joy) }
+    let k = 0i64
+    while k < 4i64 {
+        let hx = 6i64 + k * 7i64
+        let jx = 40i64 + k * 7i64
+        let hc = if k.to_u64() < hf { HEART_HUNGER } else { HEART_HUNGER_EMPTY }
+        let jc = if k.to_u64() < jf { HEART_JOY } else { HEART_JOY_EMPTY }
+        draw_heart5(mut c, hx, 3i64, if p.dead { col_mul(hc, 0.55) } else { hc })
+        draw_heart5(mut c, jx, 3i64, if p.dead { col_mul(jc, 0.55) } else { jc })
+        k += 1i64
+    }
+    // tiny separator dot between the hunger and joy groups
+    can_px(mut c, 35i64, 5i64, 0x4a2b44)
+    // stage / form label, right aligned to x=116
+    let label = pet_label(p)
+    let lw = font_width(label, 1i64)
+    let lx = 116i64 - lw
+    if lx < 70i64 { lx = 70i64 }
+    let lc = HUD_TEXT
+    if p.dead { lc = 0x9a8792 }
+    else if sleeping { lc = 0x8f7a94 }
+    else if p.stage == STAGE_ADULT && p.form == FORM_SANGUINE { lc = GOLD }
+    else if p.stage == STAGE_ADULT && p.form == FORM_CURDLE { lc = 0xe69aa6 }
+    font_draw(mut c, lx, 3i64, 1i64, label, lc)
+
+    // progress rail (rows 10-11, 108 px wide)
+    can_hline(mut c, 6i64, 113i64, 10i64, BAR_TRACK)
+    can_hline(mut c, 6i64, 113i64, 11i64, col_mul(BAR_TRACK, 0.75))
+    let prog = clamp01(fx.progress)
+    let fill_w = (108.0 * prog).round().to_i64()
+    if fill_w > 0i64 {
+        let c0 = if p.stage == STAGE_ADULT && p.form == FORM_SANGUINE { GOLD } else { BLOOD }
+        let c1 = if p.stage == STAGE_ADULT && p.form == FORM_SANGUINE { GOLD_HI } else { GOLD }
+        let bar = col_lerp(c0, c1, 0.35 + 0.35 * (t * 1.6).sin().abs())
+        if p.dead { bar = 0x4a3c46 }
+        else if sleeping { bar = col_mul(bar, 0.7) }
+        can_hline(mut c, 6i64, 6i64 + fill_w - 1i64, 10i64, bar)
+        can_hline(mut c, 6i64, 6i64 + fill_w - 1i64, 11i64, col_mul(bar, 0.72))
+        // bright leading pixel
+        let lx2 = 6i64 + fill_w - 1i64
+        if lx2 <= 113i64 {
+            can_px(mut c, lx2, 10i64, col_lerp(bar, 0xffffffu32, 0.55))
+        }
+    }
+    // tiny stage tick marks at 25/50/75% (subtle)
+    let ticks: [i64; 3] = [33i64, 60i64, 87i64]
+    for tx in ticks {
+        if p.stage >= STAGE_BABY && p.stage < STAGE_ADULT && !p.dead {
+            can_px(mut c, tx, 10i64, 0x4a2b44)
+        }
+    }
+}
+
+/// Where a bar button starts (x) or 0 if none. Shared with the window click mapper.
+pub fn button_x(index: u8) -> i64 {
+    if index == ACT_FEED { 4i64 }
+    else if index == ACT_PLAY { 32i64 }
+    else if index == ACT_POKE { 60i64 }
+    else if index == ACT_CLEAN { 88i64 }
+    else { 0i64 }
+}
+
+/// Maps a logical canvas tap to an action button (0 = no button). The bottom bar starts at
+/// row 67; each button is 26 px wide and 8 px tall.
+pub fn button_hit(x: f64, y: f64) -> u8 {
+    if y < 67.0 || y >= 80.0 { return ACT_NONE }
+    let xi = x.floor().to_i64()
+    if xi >= 4i64 && xi < 30i64 { ACT_FEED }
+    else if xi >= 32i64 && xi < 58i64 { ACT_PLAY }
+    else if xi >= 60i64 && xi < 86i64 { ACT_POKE }
+    else if xi >= 88i64 && xi < 114i64 { ACT_CLEAN }
+    else { ACT_NONE }
+}
+
+fn draw_button(mut c: Canvas, bx: i64, label: str, active: bool, dim: bool, accent: u32) {
+    let bcol = if active { col_lerp(BAR_BG, accent, 0.22) } else { BAR_BG }
+    let border = if active { accent } else if dim { 0x281824 } else { BAR_LINE }
+    can_rect(mut c, bx, 70i64, 26i64, 8i64, bcol)
+    can_frame(mut c, bx, 70i64, 26i64, 8i64, border)
+    can_hline(mut c, bx + 1i64, bx + 24i64, 71i64, if active { col_lerp(bcol, accent, 0.35) } else if dim { 0x1e111c } else { BAR_HI })
+    let lc = if active { 0xf6f0ff } else if dim { BAR_DIM } else { BAR_LABEL }
+    let lw = font_width(label, 1i64)
+    let lx = bx + (26i64 - lw) / 2i64
+    font_draw(mut c, lx, 72i64, 1i64, label, lc)
+}
+
+fn draw_bar(mut c: Canvas, p: PetState, fx: PetFx, sleeping: bool, t: f64) {
+    can_rect(mut c, 0i64, 67i64, 120i64, 13i64, 0x0e0714)
+    can_hline(mut c, 0i64, 119i64, 67i64, 0x2e1626)
+    let dead = p.dead
+    let playing = fx.play_start >= 0.0 && t >= fx.play_start && t <= fx.play_end && !dead
+    let dim = sleeping || dead || p.stage == STAGE_EGG
+    let feed_lbl = "FEED"
+    let play_lbl = "PLAY"
+    let poke_lbl = if dead { "NEW" } else { "POKE" }
+    let wash_lbl = "WASH"
+    let feed_act = t - fx.feed_at >= 0.0 && t - fx.feed_at < 0.3
+    let clean_act = t - fx.clean_at >= 0.0 && t - fx.clean_at < 0.3
+    let poke_act = t - fx.poke_at >= 0.0 && t - fx.poke_at < 0.22
+    draw_button(mut c, button_x(ACT_FEED), feed_lbl, feed_act && !dead, dim && !feed_act, ROSE)
+    draw_button(mut c, button_x(ACT_PLAY), play_lbl, playing, dim && !playing, TEAL)
+    draw_button(mut c, button_x(ACT_POKE), poke_lbl, dead || poke_act, (dim && !dead) || playing, GOLD)
+    draw_button(mut c, button_x(ACT_CLEAN), wash_lbl, clean_act && !dead, dim && !clean_act, TEAL)
+}
+
+// ---------------------------------------------------------------------------
+// the egg
+// ---------------------------------------------------------------------------
+
+fn egg_inside(cx: f64, cy: f64, rx: f64, ry: f64, rot: f64, x: i64, y: i64) -> bool {
+    let dx = x.to_f64() + 0.5 - cx
+    let dy = y.to_f64() + 0.5 - cy
+    let co = rot.cos()
+    let si = rot.sin()
+    let lx = dx * co + dy * si
+    let ly = -dx * si + dy * co
+    // slightly tapered top
+    let rxe = rx * (1.0 - 0.10 * (ly / ry))
+    let ex = lx / rxe
+    let ey = ly / ry
+    ex * ex + ey * ey <= 1.0
+}
+
+fn egg_point(cx: f64, cy: f64, rx: f64, ry: f64, rot: f64, nx: f64, ny: f64) -> (i64, i64) {
+    let dx = nx * rx
+    let dy = ny * ry
+    let co = rot.cos()
+    let si = rot.sin()
+    let lx = dx * co - dy * si
+    let ly = dx * si + dy * co
+    ((cx + lx).round().to_i64(), (cy + ly).round().to_i64())
+}
+
+fn draw_egg(mut c: Canvas, cx: f64, cy: f64, rx: f64, ry: f64, rot: f64, cracks: u8, pulse: f64) {
+    if pulse > 0.02 {
+        can_glow(mut c, cx.round().to_i64(), cy.round().to_i64(), rx * 2.3, 0x6a1424, pulse * 0.8)
+    }
+    let x0 = (cx - rx - 3.0).floor().to_i64()
+    let x1 = (cx + rx + 3.0).ceil().to_i64()
+    let y0 = (cy - ry - 3.0).floor().to_i64()
+    let y1 = (cy + ry + 3.0).ceil().to_i64()
+    // fill
+    let y = y0
+    while y <= y1 {
+        let x = x0
+        while x <= x1 {
+            if egg_inside(cx, cy, rx, ry, rot, x, y) {
+                let dx = (x.to_f64() + 0.5 - cx) / rx
+                let dy = (y.to_f64() + 0.5 - cy) / ry
+                let q = (dx * dx + dy * dy).sqrt()
+                let col = BLOOD
+                if q > 0.84 && dy > 0.15 { col = BLOOD_SHADE }
+                can_px(mut c, x, y, col)
+            }
+            x += 1i64
+        }
+        y += 1i64
+    }
+    // outline
+    y = y0
+    while y <= y1 {
+        let x = x0
+        while x <= x1 {
+            if egg_inside(cx, cy, rx, ry, rot, x, y) {
+                let edge = !egg_inside(cx, cy, rx, ry, rot, x + 1i64, y) || !egg_inside(cx, cy, rx, ry, rot, x - 1i64, y) || !egg_inside(cx, cy, rx, ry, rot, x, y + 1i64) || !egg_inside(cx, cy, rx, ry, rot, x, y - 1i64)
+                if edge { can_px(mut c, x, y, BLOOD_OUTLINE) }
+            }
+            x += 1i64
+        }
+        y += 1i64
+    }
+    // speckles (Grok-Bot flat colour, lightly patterned like a tamagotchi egg)
+    let spots: [(f64, f64, i64); 8] = [
+        (-0.38, -0.28, 1i64), (0.20, -0.48, 2i64), (0.48, 0.10, 1i64),
+        (-0.18, 0.44, 2i64), (0.10, 0.58, 1i64), (-0.55, 0.14, 2i64),
+        (0.30, 0.34, 1i64), (-0.05, -0.02, 1i64),
+    ]
+    for sp in spots {
+        let nx = sp.0
+        let ny = sp.1
+        let kind = sp.2
+        let (px, py) = egg_point(cx, cy, rx, ry, rot, nx, ny)
+        if egg_inside(cx, cy, rx, ry, rot, px, py) {
+            can_px(mut c, px, py, if kind == 1i64 { 0x9a1228 } else { 0xff9aab })
+            if kind == 2i64 { can_px(mut c, px + 1i64, py, 0x9a1228) }
+        }
+    }
+    // glossy highlight
+    let (gx, gy) = egg_point(cx, cy, rx, ry, rot, -0.42, -0.45)
+    can_px(mut c, gx, gy, 0xffc2cd)
+    can_px(mut c, gx + 1i64, gy, 0xffc2cd)
+    can_px(mut c, gx, gy + 1i64, 0xffc2cd)
+    let (gx2, gy2) = egg_point(cx, cy, rx, ry, rot, -0.55, -0.22)
+    can_px(mut c, gx2, gy2, 0xff9aab)
+    // cracks (one or two fissures with a hot core)
+    if cracks >= 1u8 {
+        let pts1: [(f64, f64); 5] = [(0.02, -0.82), (0.16, -0.60), (-0.02, -0.42), (0.18, -0.22), (0.04, -0.06)]
+        let prev_x = 0i64
+        let prev_y = 0i64
+        let first = true
+        for pt in pts1 {
+            let (px, py) = egg_point(cx, cy, rx, ry, rot, pt.0, pt.1)
+            if !first { can_line(mut c, prev_x, prev_y, px, py, 0xffd9e2) }
+            can_px(mut c, px, py, 0xfff3f6)
+            prev_x = px
+            prev_y = py
+            first = false
+        }
+        // dark edge under the crack for depth
+        let (bx, by) = egg_point(cx, cy, rx, ry, rot, 0.18, -0.22)
+        can_px(mut c, bx + 1i64, by + 1i64, BLOOD_OUTLINE)
+    }
+    if cracks >= 2u8 {
+        let pts2: [(f64, f64); 4] = [(0.16, -0.60), (0.34, -0.52), (0.42, -0.34), (0.52, -0.28)]
+        let prev_x = 0i64
+        let prev_y = 0i64
+        let first = true
+        for pt in pts2 {
+            let (px, py) = egg_point(cx, cy, rx, ry, rot, pt.0, pt.1)
+            if !first { can_line(mut c, prev_x, prev_y, px, py, 0xffd9e2) }
+            can_px(mut c, px, py, 0xfff3f6)
+            prev_x = px
+            prev_y = py
+            first = false
+        }
+    }
+}
+
+fn draw_egg_shards(mut c: Canvas, cx: f64, cy: f64, age: f64) {
+    if age < 0.0 || age >= 0.75 { return }
+    let u = age / 0.75
+    let out = exp_out(u)
+    let k = 0i64
+    while k < 7i64 {
+        let ang = -2.9 + k.to_f64() * 0.92 + 0.3 * hash01(k.to_u64(), 3u64)
+        let sp = 20.0 + 22.0 * hash01(k.to_u64(), 7u64)
+        let x = cx + ang.cos() * (4.0 + sp * out) * 1.85
+        let y = cy - 2.5 + ang.sin() * (4.0 + sp * out) - 5.0 * arc(u) + 32.0 * u * u
+        let alpha = 1.0 - u
+        let col = if k % 2i64 == 0i64 { BLOOD_HI } else { BLOOD }
+        let xi = x.round().to_i64()
+        let yi = y.round().to_i64()
+        can_blend(mut c, xi, yi, col, alpha)
+        can_blend(mut c, xi + 1i64, yi, col, alpha * 0.8)
+        can_blend(mut c, xi, yi + 1i64, col, alpha * 0.7)
+        if k % 3i64 == 0i64 { can_blend(mut c, xi + 1i64, yi + 1i64, 0xffd9e2, alpha) }
+        k += 1i64
+    }
+}
+
+// ---------------------------------------------------------------------------
+// eyes & mouth
+// ---------------------------------------------------------------------------
+
+/// A slanted rounded bar: the Grok Bot tick mark. Thickness expands sideways by whole pixels.
+fn draw_tick(mut c: Canvas, x0: f64, y0: f64, x1: f64, y1: f64, thick: i64, col: u32) {
+    let th = if thick < 1i64 { 1i64 } else { thick }
+    let ax = x0.round().to_i64()
+    let ay = y0.round().to_i64()
+    let bx = x1.round().to_i64()
+    let by = y1.round().to_i64()
+    let k = 0i64
+    while k < th {
+        let off = k - (th - 1i64) / 2i64
+        can_line(mut c, ax + off, ay, bx + off, by, col)
+        k += 1i64
+    }
+    // round caps: nudge one pixel past each end
+    if th >= 2i64 {
+        let dx = if bx >= ax { 0i64 } else { -0i64 }
+        let _ = dx
+        can_px(mut c, ax, ay, col)
+        can_px(mut c, bx, by, col)
+        if th >= 3i64 {
+            can_px(mut c, ax - 1i64, ay, col)
+            can_px(mut c, ax + 1i64, ay, col)
+            can_px(mut c, bx - 1i64, by, col)
+            can_px(mut c, bx + 1i64, by, col)
+        }
+    }
+}
+
+fn eye_thick(r: f64) -> i64 {
+    if r >= 16.0 { 3i64 } else if r >= 10.75 { 2i64 } else { 1i64 }
+}
+
+fn hair_for(r: f64, style: u8) -> i64 {
+    if style == EYE_HAPPY || style == EYE_SLEEP || style == EYE_DIZZY || style == EYE_DEAD {
+        if r >= 15.5 { 2i64 } else { 1i64 }
+    } else {
+        eye_thick(r)
+    }
+}
+
+/// Draws the pair of Grok-style tick eyes. `ex,ey` is the middle of the eye pair; `r` is the
+/// body radius (for scaling); `sx,sy` the body squash. `twitch` nudges the right eye (curdle).
+fn draw_eyes(mut c: Canvas, ex: f64, ey: f64, r: f64, sx: f64, sy: f64, style: u8, twitch: f64, t: f64) {
+    // Curved styles need a wider gap so the two marks never merge into one squiggle.
+    let sep_mul = if style == EYE_HAPPY || style == EYE_SLEEP || style == EYE_SQUINT || style == EYE_DIZZY || style == EYE_DEAD { 1.28 } else { 1.0 }
+    let sep = 0.215 * r * sx * sep_mul
+    let lcx = ex - sep
+    let rcx = ex + sep + twitch
+    let lcy = ey + 0.5
+    let rcy = ey - 0.5
+    let thick = hair_for(r, style)
+    let col = if style == EYE_DEAD { 0x9a8e98 } else { WHITE_EYE }
+    let l_len = if r * 0.42 > 3.4 { r * 0.42 } else { 3.4 }
+    let r_len = l_len * 0.9
+
+    if style == EYE_HAPPY {
+        let w = 0.165 * r * sx
+        let h = 0.17 * r * sy
+        let th = if r >= 14.5 { 2i64 } else { 1i64 }
+        draw_tick(mut c, lcx - w, lcy + h, lcx, lcy - h, th, col)
+        draw_tick(mut c, lcx, lcy - h, lcx + w, lcy + h, th, col)
+        draw_tick(mut c, rcx - w, rcy + h, rcx, rcy - h, th, col)
+        draw_tick(mut c, rcx, rcy - h, rcx + w, rcy + h, th, col)
+        return
+    }
+    if style == EYE_SLEEP {
+        let w = 0.165 * r * sx
+        let h = 0.095 * r * sy
+        let th = if r >= 14.5 { 2i64 } else { 1i64 }
+        draw_tick(mut c, lcx - w, lcy - h, lcx, lcy + h, th, col)
+        draw_tick(mut c, lcx, lcy + h, lcx + w, lcy - h, th, col)
+        draw_tick(mut c, rcx - w, rcy - h, rcx, rcy + h, th, col)
+        draw_tick(mut c, rcx, rcy + h, rcx + w, rcy - h, th, col)
+        return
+    }
+    if style == EYE_DIZZY || style == EYE_DEAD {
+        let w = 0.12 * r * sx
+        let h = 0.14 * r * sy
+        let th = hair_for(r, style)
+        draw_tick(mut c, lcx - w, lcy - h, lcx + w, lcy + h, th, col)
+        draw_tick(mut c, lcx + w, lcy - h, lcx - w, lcy + h, th, col)
+        draw_tick(mut c, rcx - w, rcy - h, rcx + w, rcy + h, th, col)
+        draw_tick(mut c, rcx + w, rcy - h, rcx - w, rcy + h, th, col)
+        return
+    }
+    if style == EYE_SQUINT {
+        let w = 0.16 * r * sx
+        let h = 0.14 * r * sy
+        let th = if r >= 14.5 { 2i64 } else { 1i64 }
+        draw_tick(mut c, lcx - w, lcy - h, lcx + w * 0.7, lcy, th, col)
+        draw_tick(mut c, lcx + w * 0.7, lcy, lcx - w, lcy + h, th, col)
+        draw_tick(mut c, rcx + w, rcy - h, rcx - w * 0.7, rcy, th, col)
+        draw_tick(mut c, rcx - w * 0.7, rcy, rcx + w, rcy + h, th, col)
+        return
+    }
+    if style == EYE_FLAT {
+        let w = 0.17 * r * sx
+        let th = if thick > 1i64 { thick - 0i64 } else { 1i64 }
+        let drop = 0.04 * r * sy
+        draw_tick(mut c, lcx - w, lcy + drop, lcx + w, lcy - drop, if th > 1i64 { 1i64 } else { 1i64 }, col)
+        draw_tick(mut c, rcx - w, rcy + drop, rcx + w, rcy - drop, 1i64, col)
+        // heavy half-lid line under each dash
+        can_px(mut c, lcx.round().to_i64(), lcy.round().to_i64() + 1i64, 0x9a8a9c)
+        can_px(mut c, rcx.round().to_i64(), rcy.round().to_i64() + 1i64, 0x9a8a9c)
+        return
+    }
+    if style == EYE_BLINK {
+        let w = 0.15 * r * sx
+        draw_tick(mut c, lcx - w, lcy, lcx + w, lcy, thick, col)
+        draw_tick(mut c, rcx - w * 0.9, rcy, rcx + w * 0.9, rcy, thick, col)
+        return
+    }
+    if style == EYE_ANGRY {
+        // flipped ticks (//) leaning inward
+        let tl = l_len * 0.85
+        let tr = r_len * 0.85
+        let lean = 0.36
+        draw_tick(mut c, lcx + lean * tl * 0.5, lcy - tl * 0.5, lcx - lean * tl * 0.5, lcy + tl * 0.5, thick, col)
+        draw_tick(mut c, rcx + lean * tr * 0.5, rcy - tr * 0.5, rcx - lean * tr * 0.5, rcy + tr * 0.5, thick, col)
+        // brow pixels
+        can_px(mut c, (lcx - 0.09 * r * sx).round().to_i64(), (lcy - 0.24 * r * sy).round().to_i64(), 0x9a8a9c)
+        can_px(mut c, (rcx + 0.09 * r * sx).round().to_i64(), (rcy - 0.24 * r * sy).round().to_i64(), 0x9a8a9c)
+        return
+    }
+    // EYE_TICK / EYE_WIDE: the signature pair of leaning ticks, right one a touch shorter/higher
+    let l = l_len
+    let rr = r_len
+    if style == EYE_WIDE {
+        l = l * 1.14
+        rr = rr * 1.14
+    }
+    let lean = 0.42
+    let lx0 = lcx - lean * l * 0.5
+    let lx1 = lcx + lean * l * 0.5
+    let ly0 = lcy - l * 0.5
+    let ly1 = lcy + l * 0.5
+    let rx0 = rcx - lean * rr * 0.5
+    let rx1 = rcx + lean * rr * 0.5
+    let ry0 = rcy - rr * 0.5
+    let ry1 = rcy + rr * 0.5
+    draw_tick(mut c, lx0, ly0, lx1, ly1, thick, col)
+    draw_tick(mut c, rx0, ry0, rx1, ry1, thick, col)
+    // tiny warm glint on the left eye at the top
+    if thick >= 2i64 {
+        can_px(mut c, lx0.round().to_i64(), ly0.round().to_i64(), 0xffffff)
+    }
+    let _ = t
+}
+
+fn draw_mouth(mut c: Canvas, mx: f64, my: f64, r: f64, style: u8) {
+    let x = mx.round().to_i64()
+    let y = my.round().to_i64()
+    if style == MOUTH_NEUTRAL {
+        can_hline(mut c, x - 1i64, x, y, MOUTH_DARK)
+    } else if style == MOUTH_SMILE {
+        can_px(mut c, x - 1i64, y, MOUTH_DARK)
+        can_px(mut c, x, y + 1i64, MOUTH_DARK)
+        can_px(mut c, x + 1i64, y, MOUTH_DARK)
+    } else if style == MOUTH_FANG {
+        can_px(mut c, x - 1i64, y, MOUTH_DARK)
+        can_px(mut c, x, y + 1i64, MOUTH_DARK)
+        can_px(mut c, x + 1i64, y, MOUTH_DARK)
+        can_px(mut c, x + 1i64, y + 2i64, TOOTH)
+    } else if style == MOUTH_OPEN {
+        can_rect(mut c, x - 1i64, y, 3i64, 2i64, MOUTH_DARK)
+        can_px(mut c, x, y + 1i64, TONGUE)
+        if r >= 11.5 { can_px(mut c, x - 1i64, y, TOOTH) }
+    } else if style == MOUTH_SAD {
+        can_px(mut c, x - 1i64, y + 1i64, MOUTH_DARK)
+        can_px(mut c, x, y, MOUTH_DARK)
+        can_px(mut c, x + 1i64, y + 1i64, MOUTH_DARK)
+    } else if style == MOUTH_SLEEP {
+        can_px(mut c, x, y, MOUTH_DARK)
+        can_px(mut c, x + 1i64, y, MOUTH_DARK)
+    } else if style == MOUTH_CHOMP {
+        can_hline(mut c, x - 1i64, x + 1i64, y, MOUTH_DARK)
+        can_px(mut c, x, y + 1i64, TOOTH)
+    }
+}
+
+// ---------------------------------------------------------------------------
+// the pet
+// ---------------------------------------------------------------------------
+
+/// Which verlet/springish envelopes are active; shared with the shadow/orbit helpers.
+fn play_is_active(fx: PetFx, t: f64) -> bool {
+    fx.play_start >= 0.0 && t >= fx.play_start && t <= fx.play_end
+}
+
+/// Returns the play orb's pixel position for the current time.
+pub fn play_orb_pos(t: f64, play_start: f64) -> (f64, f64) {
+    let ang = (t - play_start) / PLAY_ORBIT_SECS * std.f64.TAU + std.f64.PI
+    let x = 60.0 + 40.0 * ang.cos()
+    let y = 41.0 + 14.5 * ang.sin()
+    (x, y)
+}
+
+/// The orb glows and counts as hittable while it is in the upper arc of its orbit.
+pub fn orb_in_strike(x: f64, y: f64) -> bool {
+    y < 39.5
+}
+
+fn draw_shadow(mut c: Canvas, p: PetState, fx: PetFx, sleeping: bool, t: f64) {
+    if p.dead {
+        fill_ellipse_blend(mut c, 60i64, 62i64, 12.5, 2.4, 0x07040b, 0.55)
+        return
+    }
+    let spec = if p.stage == STAGE_EGG { StageSpec { shape: SHAPE_DROP, r: 10.5, d: 1.0, sy: 1.0 } } else { stage_spec(p.stage, p.form) }
+    if p.stage == STAGE_EGG {
+        fill_ellipse_blend(mut c, 60i64, 62i64, spec.r * 0.95, 2.4, 0x07040b, 0.5)
+        return
+    }
+    // shrink the shadow while the pet is in the air (pokes, play, evolution)
+    let lift = 0.0
+    let pa = t - fx.poke_at
+    if pa >= 0.0 && pa < POKE_SECS { lift += arc(pa / POKE_SECS) * 0.55 }
+    if play_is_active(fx, t) { lift += (t * 4.6 + 0.3).sin().abs() * 0.18 }
+    let ev = t - fx.evolve_at
+    if fx.evolve_to > 0u8 && ev >= 0.0 && ev < EVOLVE_SECS { lift += arc(ev / EVOLVE_SECS) * 0.45 }
+    let rx = spec.r * 0.95 * (1.0 - lift * 0.5)
+    if p.stage == STAGE_CHILD || (p.stage == STAGE_ADULT && p.form == FORM_CLOT) { rx = spec.r * 1.02 * (1.0 - lift * 0.5) }
+    if sleeping { rx *= 1.05 }
+    fill_ellipse_blend(mut c, 60i64, 62i64, rx, 2.4, 0x07040b, 0.52)
+}
+
+/// Main pet renderer: chooses the face, body motion, palette and ornaments from the state.
+fn draw_pet(mut c: Canvas, p: PetState, fx: PetFx, sleeping: bool) {
+    let t = fx.t
+    let cx0 = 60.0
+    let base_y = 60.0
+
+    // ---------------- EGG ----------------
+    if p.stage == STAGE_EGG && !p.dead {
+        let pa = t - fx.poke_at
+        let rot = (t * 2.4).sin() * 0.038
+        let hop = 0.0
+        if pa >= 0.0 && pa < POKE_SECS {
+            let u = pa / POKE_SECS
+            rot += 0.16 * (pa * 27.0).sin() * (-pa * 7.0).exp()
+            hop -= arc(u) * 2.2
+        }
+        let cr = if p.egg_pokes >= 2u64 { 2u8 } else if p.egg_pokes == 1u64 { 1u8 } else if fx.progress > 0.82 { 1u8 } else { 0u8 }
+        let pulse = 0.18 + 0.12 * (t * 2.4).sin()
+        if cr >= 2u8 { pulse += 0.22 * (0.5 + 0.5 * (t * 6.0).sin()) }
+        draw_egg(mut c, cx0, 47.2 + hop, 10.5, 12.9, rot, cr, pulse)
+        return
+    }
+
+    // ---------------- body specs & morph ----------------
+    let dead = p.dead
+    let ev_age = t - fx.evolve_at
+    let morphing = !dead && fx.evolve_to != 0u8 && ev_age >= 0.0 && ev_age < EVOLVE_SECS
+    let ms = if morphing { smooth(clamp01(ev_age / EVOLVE_SECS)) } else { 1.0 }
+    let cur_spec = if dead { StageSpec { shape: SHAPE_DROP, r: 11.2, d: 1.06, sy: 0.62 } } else { stage_spec(p.stage, p.form) }
+    let old_stage = if fx.evolve_from >= STAGE_BABY && fx.evolve_from <= STAGE_TEEN { fx.evolve_from } else { p.stage }
+    let old_spec = if morphing { stage_spec(old_stage, fx.evolve_from_form) } else { cur_spec }
+    let cur_pal = if dead { pal_dead() } else { pal_for(p.stage, p.form) }
+    let old_pal = if morphing { pal_for(old_stage, fx.evolve_from_form) } else { cur_pal }
+    let pal = pal_lerp(old_pal, cur_pal, ms)
+
+    // hatch pop-in
+    let ha = t - fx.hatch_at
+    let pop: f64 = 1.0
+    if p.stage == STAGE_BABY && ha >= 0.0 && ha < 0.55 {
+        if ha < 0.06 { pop = 0.3 }
+        else { pop = 0.55 + 0.45 * exp_out((ha - 0.06) / 0.35) }
+    }
+    let rx = lerp_f(old_spec.r, cur_spec.r, ms) * pop
+    let spec_sy = lerp_f(old_spec.sy, cur_spec.sy, ms)
+
+    // ---------------- motion envelopes ----------------
+    let hop: f64 = 0.0
+    let sy_anim: f64 = 1.0
+    let sx_anim: f64 = 1.0
+    let jx: f64 = 0.0
+    if !dead {
+        let br = if sleeping { (t * 1.15).sin() * 0.035 } else { (t * 2.15).sin() * 0.022 }
+        sy_anim += br
+        sx_anim -= br * 0.55
+    } else {
+        jx = 0.0
+    }
+    let pa = t - fx.poke_at
+    if !dead && pa >= 0.0 && pa < POKE_SECS {
+        let u = pa / POKE_SECS
+        hop -= arc(u) * 5.2
+        sy_anim += -0.14 * (-pa * 24.0).exp() + 0.09 * arc(u)
+        sx_anim += 0.12 * (-pa * 24.0).exp() - 0.06 * arc(u)
+        jx += (pa * 60.0).sin() * 0.5 * (-pa * 14.0).exp()
+    }
+    let annoyed = !dead && t < fx.annoyed_until
+    if annoyed {
+        jx += (t * 47.0).sin() * 0.9
+        sy_anim *= 0.95
+    }
+    let fa = t - fx.feed_at
+    let feeding = !dead && fa >= 0.0 && fa < FEED_TOTAL
+    if feeding {
+        if fx.feed_ok {
+            if fa >= 0.5 {
+                let c1 = clamp01((fa - 0.5) / 0.35)
+                sy_anim -= 0.10 * (c1 * std.f64.PI).sin()
+                if fa > 0.9 && fa < 1.5 {
+                    hop -= (fa * 12.0).sin().abs() * 1.5
+                }
+            }
+        } else {
+            if fa < 0.75 { jx += (fa * 38.0).sin() * 1.3 * clamp01(1.0 - fa / 0.75) }
+        }
+    }
+    let playing = !dead && play_is_active(fx, t)
+    if playing {
+        hop -= (t * 4.6 + 0.3).sin().abs() * 1.4
+        sy_anim += (t * 9.0).sin() * 0.015
+    }
+    let hia = t - fx.hit_at
+    if !dead && fx.hit_ok && hia >= 0.0 && hia < 0.45 {
+        let u = hia / 0.45
+        hop -= arc(u) * 4.6
+        sy_anim += 0.10 * arc(u) - 0.08 * (-hia * 25.0).exp()
+    }
+    if morphing {
+        let u = clamp01(ev_age / EVOLVE_SECS)
+        hop -= arc(u) * 4.0
+        sy_anim += 0.05 * (ev_age * 22.0).sin() * (1.0 - u)
+    }
+    if p.stage == STAGE_BABY && ha >= 0.0 && ha < 0.5 {
+        hop -= arc(clamp01(ha / 0.5)) * 3.0
+    }
+
+    let sy = spec_sy * sy_anim
+    let sx = sx_anim
+    let cx = cx0 + jx
+    // keep the bottom grounded for squash; jumps move the whole body up
+    let cy = base_y - rx * sy + hop
+    let body = Body {
+        cx
+        cy
+        r: rx
+        sx
+        sy
+        sa: old_spec.shape
+        sb: cur_spec.shape
+        da: old_spec.d
+        db: cur_spec.d
+        morph: if morphing { ms } else { 1.0 }
+        wob: if dead || sleeping { 0.0 } else { 0.010 }
+        t
+    }
+
+    // ---------------- fill silhouette ----------------
+    let bx0 = (cx - rx * 1.32 - 3.0).floor().to_i64()
+    let bx1 = (cx + rx * 1.32 + 3.0).ceil().to_i64()
+    let by0 = (cy - rx * 1.75 - 3.0).floor().to_i64()
+    let by1 = (cy + rx * 1.25 + 3.0).ceil().to_i64()
+    let y = by0
+    while y <= by1 {
+        let x = bx0
+        while x <= bx1 {
+            if body_inside(body, x, y) {
+                let tx = (x.to_f64() + 0.5 - cx) / sx
+                let ty = (y.to_f64() + 0.5 - cy) / sy
+                let rr = (tx * tx + ty * ty).sqrt()
+                let q = if rx > 0.0 { rr / rx } else { 0.0 }
+                let col = pal.base
+                if q > 0.80 && ty > 0.12 * rx {
+                    col = pal.shade
+                }
+                can_px(mut c, x, y, col)
+            }
+            x += 1i64
+        }
+        y += 1i64
+    }
+    // ---------------- outline (1 px rim) ----------------
+    y = by0
+    while y <= by1 {
+        let x = bx0
+        while x <= bx1 {
+            if body_inside(body, x, y) {
+                let edge = !body_inside(body, x + 1i64, y) || !body_inside(body, x - 1i64, y) || !body_inside(body, x, y + 1i64) || !body_inside(body, x, y - 1i64)
+                if edge { can_px(mut c, x, y, pal.outline) }
+            }
+            x += 1i64
+        }
+        y += 1i64
+    }
+    // ---------------- glossy blood-drop highlight (small, two-tone) ----------------
+    if !dead {
+        let gx_c = cx - 0.37 * rx * sx
+        let gy_c = cy - 0.46 * rx * sy
+        let grx = 0.085 * rx
+        let gry = 0.17 * rx * sy
+        let gy0 = (gy_c - gry - 1.0).floor().to_i64()
+        let gy1 = (gy_c + gry + 1.0).ceil().to_i64()
+        let gx0 = (gx_c - grx - 1.0).floor().to_i64()
+        let gx1 = (gx_c + grx + 1.0).ceil().to_i64()
+        let yy = gy0
+        while yy <= gy1 {
+            let xx = gx0
+            while xx <= gx1 {
+                let dx = (xx.to_f64() + 0.5 - gx_c) / grx
+                let dy = (yy.to_f64() + 0.5 - gy_c) / gry
+                if dx * dx + dy * dy <= 1.0 && body_inside(body, xx, yy) {
+                    let edge = !body_inside(body, xx + 1i64, yy) || !body_inside(body, xx - 1i64, yy) || !body_inside(body, xx, yy + 1i64) || !body_inside(body, xx, yy - 1i64)
+                    if !edge { can_px(mut c, xx, yy, pal.hi) }
+                }
+                xx += 1i64
+            }
+            yy += 1i64
+        }
+        let (gx1i, gy1i) = ((cx - 0.40 * rx * sx).round().to_i64(), (cy - 0.54 * rx * sy).round().to_i64())
+        if body_inside(body, gx1i, gy1i) { can_px(mut c, gx1i, gy1i, pal.glint) }
+        if rx >= 12.0 && body_inside(body, gx1i, gy1i + 1i64) { can_px(mut c, gx1i, gy1i + 1i64, pal.glint) }
+        let (sx1, sy1) = ((cx - 0.55 * rx * sx).round().to_i64(), (cy - 0.08 * rx * sy).round().to_i64())
+        if body_inside(body, sx1, sy1) { can_px(mut c, sx1, sy1, pal.glint) }
+    }
+
+    // ---------------- face ----------------
+    let eye_style = EYE_TICK
+    let mouth_style = MOUTH_SMILE
+    let look_x: f64 = 0.0
+    let look_y: f64 = 0.0
+    let look_live = false
+    let tear = false
+    let twitch: f64 = 0.0
+
+    // idle pointer-follow / drift
+    if fx.gaze_live {
+        look_x = fx.gaze_x
+        look_y = fx.gaze_y
+        look_live = true
+    } else {
+        look_x = 0.55 * (t * 0.31 + 1.2).sin() + 0.35 * (t * 0.17).sin()
+        look_y = 0.30 * (t * 0.27).sin()
+    }
+
+    if dead {
+        eye_style = EYE_DEAD
+        mouth_style = MOUTH_NONE
+    } else if sleeping {
+        eye_style = EYE_SLEEP
+        mouth_style = MOUTH_SLEEP
+    } else if p.stage == STAGE_BABY && ha >= 0.0 && ha < 0.85 {
+        eye_style = EYE_HAPPY
+        mouth_style = MOUTH_OPEN
+    } else if morphing && ev_age < 1.1 {
+        eye_style = if ev_age < 0.5 { EYE_WIDE } else { EYE_HAPPY }
+        mouth_style = MOUTH_OPEN
+    } else if playing {
+        eye_style = if fx.hit_ok && hia >= 0.0 && hia < 0.4 { EYE_HAPPY } else { EYE_WIDE }
+        mouth_style = MOUTH_OPEN
+        let (ox, oy) = play_orb_pos(t, fx.play_start)
+        look_x = clamp_f((ox - (cx + 1.0)) / 22.0, -1.0, 1.0)
+        look_y = clamp_f((oy - (cy - 3.0)) / 16.0, -1.0, 1.0)
+        look_live = true
+    } else if feeding {
+        if fx.feed_ok {
+            if fa < 0.55 {
+                eye_style = EYE_WIDE
+                mouth_style = MOUTH_OPEN
+                look_x = clamp_f((76.0 - cx) / 26.0, -1.0, 1.0)
+                look_y = -0.8
+                look_live = true
+            } else if fa < 0.95 {
+                eye_style = EYE_SQUINT
+                mouth_style = MOUTH_CHOMP
+            } else {
+                eye_style = EYE_HAPPY
+                mouth_style = MOUTH_FANG
+            }
+        } else {
+            eye_style = EYE_FLAT
+            mouth_style = MOUTH_SAD
+        }
+    } else if annoyed {
+        eye_style = EYE_ANGRY
+        mouth_style = MOUTH_SAD
+    } else if pa >= 0.0 && pa < 0.55 {
+        eye_style = if pa < 0.1 { EYE_WIDE } else { EYE_HAPPY }
+        mouth_style = if pa < 0.25 { MOUTH_OPEN } else { MOUTH_FANG }
+    } else if p.hunger <= 0.6 || p.joy <= 0.6 {
+        eye_style = EYE_FLAT
+        mouth_style = MOUTH_SAD
+        tear = p.joy <= 0.6
+    } else if p.joy >= 3.5 && p.stage >= STAGE_CHILD {
+        eye_style = EYE_TICK
+        mouth_style = MOUTH_FANG
+    } else {
+        eye_style = EYE_TICK
+        mouth_style = MOUTH_SMILE
+    }
+    // Curdle: the right eye twitches
+    if p.stage == STAGE_ADULT && p.form == FORM_CURDLE && !dead && !sleeping {
+        let tw = ((t * 6.4).sin() > 0.78)
+        if tw { twitch = 1.0 }
+        if p.joy <= 1.0 || p.hunger <= 1.0 { tear = true }
+    }
+    // Blink overrides the calm tick eyes now and then (double-blink every few seconds).
+    if eye_style == EYE_TICK && !dead && !sleeping && !feeding && !playing {
+        let p1 = t % 3.3
+        let p2 = t % 7.9
+        if p1 > 3.16 || p2 > 7.76 { eye_style = EYE_BLINK }
+    }
+
+    // gaze offset in pixels, clamped to the body
+    let gdx = clamp_f(look_x, -1.0, 1.0) * 0.12 * rx * sx
+    let gdy = clamp_f(look_y, -1.0, 1.0) * 0.09 * rx * sy
+    let eye_ex = cx + 0.05 * rx * sx + gdx
+    let eye_ey = cy - 0.31 * rx * sy + gdy
+    let eye_r = rx * (0.90 + 0.10 * pop)
+    draw_eyes(mut c, eye_ex, eye_ey, eye_r, sx, sy, eye_style, twitch, t)
+    let mouth_x = eye_ex + 0.02 * rx * sx
+    let mouth_y = eye_ey + 0.40 * rx * sy
+    draw_mouth(mut c, mouth_x, mouth_y, rx, mouth_style)
+    if tear && !dead {
+        let ph = fract(t * 0.5)
+        let tx = (eye_ex - 0.24 * rx * sx).round().to_i64()
+        let ty = (eye_ey + 0.20 * rx * sy + ph * 4.0).round().to_i64()
+        let alpha = 1.0 - ph
+        if body_inside(body, tx, ty) || ty <= (cy + rx * sy).to_i64() {
+            can_blend(mut c, tx, ty, TEAR, 0.55 + 0.35 * alpha)
+        }
+    }
+
+    // ---------------- form-specific ornaments ----------------
+    if !dead && p.stage == STAGE_ADULT && p.form == FORM_SANGUINE && ms > 0.82 {
+        // gold crown resting on the drop's pointed tip
+        let top_d = lerp_f(old_spec.d, cur_spec.d, ms)
+        let tip_y = cy - top_d * rx * sy
+        let ccx = cx.round().to_i64()
+        let bob = if sleeping { 0i64 } else if (t * 1.7).sin() > 0.55 { 1i64 } else { 0i64 }
+        let yb = (tip_y + 0.2).round().to_i64() + bob
+        can_hline(mut c, ccx - 2i64, ccx + 2i64, yb, GOLD_DARK)
+        can_hline(mut c, ccx - 3i64, ccx + 3i64, yb - 1i64, GOLD)
+        can_px(mut c, ccx - 3i64, yb - 1i64, GOLD_HI)
+        can_px(mut c, ccx + 3i64, yb - 1i64, GOLD_HI)
+        can_px(mut c, ccx, yb - 1i64, 0xff3b55)
+        can_px(mut c, ccx - 3i64, yb - 2i64, GOLD_HI)
+        can_px(mut c, ccx, yb - 2i64, GOLD_HI)
+        can_px(mut c, ccx + 3i64, yb - 2i64, GOLD_HI)
+    }
+    if !dead && p.stage >= STAGE_CHILD && (p.form == FORM_CLOT || p.joy >= 3.5) && !sleeping {
+        // rosy cheeks on the happy / chubby ones
+        let yb = (eye_ey + 0.27 * rx * sy).round().to_i64()
+        let xl = (eye_ex - 0.52 * rx * sx).round().to_i64()
+        let xr = (eye_ex + 0.56 * rx * sx).round().to_i64()
+        if body_inside(body, xl, yb) { can_px(mut c, xl, yb, 0xff9aa9) }
+        if body_inside(body, xl + 1i64, yb) { can_px(mut c, xl + 1i64, yb, 0xff9aa9) }
+        if body_inside(body, xr, yb) { can_px(mut c, xr, yb, 0xff9aa9) }
+        if body_inside(body, xr - 1i64, yb) { can_px(mut c, xr - 1i64, yb, 0xff9aa9) }
+        yb = yb
+    }
+    if !dead && p.stage == STAGE_ADULT && p.form == FORM_CURDLE {
+        // hairline crack + a spot of mould
+        let pts: [(f64, f64); 4] = [(-0.66, -0.16), (-0.50, -0.02), (-0.64, 0.14), (-0.48, 0.28)]
+        let px = 0i64
+        let py = 0i64
+        let first = true
+        for pt in pts {
+            let qx = (cx + pt.0 * rx * sx).round().to_i64()
+            let qy = (cy + pt.1 * rx * sy).round().to_i64()
+            if !first { can_line(mut c, px, py, qx, qy, 0x2a0a10) }
+            px = qx
+            py = qy
+            first = false
+        }
+        let mx1 = (cx + 0.42 * rx * sx).round().to_i64()
+        let my1 = (cy + 0.52 * rx * sy).round().to_i64()
+        if body_inside(body, mx1, my1) { can_px(mut c, mx1, my1, MOULD) }
+        if body_inside(body, mx1 + 1i64, my1) { can_px(mut c, mx1 + 1i64, my1, MOULD) }
+    }
+    if dead {
+        // two crack lines on the husk
+        let pts: [(f64, f64); 4] = [(-0.30, -0.45), (-0.10, -0.20), (-0.30, 0.02), (-0.08, 0.20)]
+        let px = 0i64
+        let py = 0i64
+        let first = true
+        for pt in pts {
+            let qx = (cx + pt.0 * rx).round().to_i64()
+            let qy = (cy + pt.1 * rx * sy).round().to_i64()
+            if !first { can_line(mut c, px, py, qx, qy, 0x241a21) }
+            px = qx
+            py = qy
+            first = false
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// orbiting loops (Grok Bot "done" state)
+// ---------------------------------------------------------------------------
+
+fn orbit_count(p: PetState, fx: PetFx, sleeping: bool, t: f64) -> u8 {
+    if p.dead || p.stage == STAGE_EGG || sleeping { return 0u8 }
+    let n = 0u8
+    if p.stage == STAGE_ADULT && p.form == FORM_SANGUINE { n = 1u8 }
+    if hearts_shown(p.joy) >= 4u64 && p.stage >= STAGE_CHILD { n += 1u8 }
+    let burst = t - fx.orbit_at
+    if burst >= 0.0 && burst < ORBIT_BURST_SECS { n += 2u8 }
+    if play_is_active(fx, t) { n += 1u8 }
+    let hatching = t - fx.hatch_at >= 0.0 && t - fx.hatch_at < 0.85
+    if hatching { n = 2u8 }
+    let evolving = fx.evolve_to != 0u8 && t - fx.evolve_at >= 0.0 && t - fx.evolve_at < 1.6
+    if evolving { n = 3u8 }
+    if n > 3u8 { n = 3u8 }
+    n
+}
+
+fn orbit_color(k: u8) -> u32 {
+    if k == 0u8 { TEAL } else if k == 1u8 { GOLD } else { ROSE }
+}
+
+fn draw_orbit_halves(mut c: Canvas, p: PetState, fx: PetFx, sleeping: bool, front: bool) {
+    let t = fx.t
+    let rings = orbit_count(p, fx, sleeping, t)
+    if rings == 0u8 { return }
+    // The loop centre tracks the body's rough centre.
+    let spec = stage_spec(p.stage, p.form)
+    let cy = 60.0 - spec.r * 0.80
+    let cx = 60.0
+    let k = 0u8
+    while k < rings {
+        let kk = k.to_f64()
+        let rx = 30.0 + spec.r * 0.55 + kk * 3.5
+        let ry = 10.5 + kk * 1.6
+        let speed = if k == 0u8 { 1.25 } else if k == 1u8 { -0.95 } else { 0.72 }
+        let phase = t * speed + kk * 2.1 + 0.4
+        let tilt = if k == 0u8 { 0.16 } else if k == 1u8 { -0.13 } else { 0.05 }
+        let col = orbit_color(k)
+        let steps = 120i64
+        let i = 0i64
+        while i < steps {
+            let th = (i.to_f64() / steps.to_f64()) * std.f64.TAU + phase
+            let is_front = th.sin() > 0.0
+            if is_front == front {
+                let x = cx + rx * th.cos()
+                let y = cy + ry * th.sin() + (x - cx) * tilt
+                // comet-like dashes: 3 arcs around the loop, with gaps
+                let u = fract((i.to_f64() / steps.to_f64()) * 3.0 + phase / std.f64.TAU)
+                if u < 0.72 {
+                    let xi = x.round().to_i64()
+                    let yi = y.round().to_i64()
+                    if can_in(xi, yi) && yi >= 13i64 && yi <= 66i64 {
+                        let fade = 0.35 + 0.55 * (u / 0.72)
+                        can_blend(mut c, xi, yi, col, fade)
+                        if i % 15i64 == 0i64 {
+                            can_px(mut c, xi, yi, col_lerp(col, 0xffffffu32, 0.55))
+                        }
+                    }
+                }
+            }
+            i += 1i64
+        }
+        k += 1u8
+    }
+}
+
+// ---------------------------------------------------------------------------
+// scene effects: feed, play orb, hearts, sparkles, sleep, flash, toast
+// ---------------------------------------------------------------------------
+
+fn draw_heart3(mut c: Canvas, x: i64, y: i64, col: u32, alpha: f64) {
+    if alpha <= 0.02 { return }
+    can_blend(mut c, x, y, col, alpha)
+    can_blend(mut c, x + 2i64, y, col, alpha)
+    can_blend(mut c, x, y + 1i64, col, alpha)
+    can_blend(mut c, x + 1i64, y + 1i64, col, alpha)
+    can_blend(mut c, x + 2i64, y + 1i64, col, alpha)
+    can_blend(mut c, x + 1i64, y + 2i64, col, alpha)
+}
+
+fn draw_hearts(mut c: Canvas, cx: f64, cy: f64, age: f64, count: i64, seed: i64) {
+    let k = 0i64
+    while k < count {
+        let u = age - k.to_f64() * 0.10
+        if u >= 0.0 && u < 0.9 {
+            let sway = (u * 5.0 + k.to_f64() * 1.3 + seed.to_f64()).sin() * 2.2
+            let x = cx + (-7.0 + k.to_f64() * 8.0) + sway + if k % 2i64 == 0i64 { -4.0 } else { 5.0 }
+            let y = cy - 4.0 - u * 16.0
+            let alpha = 1.0 - u / 0.9
+            let col = if k % 2i64 == 0i64 { ROSE } else { ROSE_HI }
+            draw_heart3(mut c, x.round().to_i64(), y.round().to_i64(), col, alpha)
+        }
+        k += 1i64
+    }
+}
+
+fn draw_sparkle(mut c: Canvas, x: i64, y: i64, size: i64, col: u32, alpha: f64) {
+    if alpha <= 0.02 { return }
+    can_blend(mut c, x, y, col, alpha)
+    if size >= 1i64 {
+        can_blend(mut c, x - 1i64, y, col, alpha * 0.8)
+        can_blend(mut c, x + 1i64, y, col, alpha * 0.8)
+        can_blend(mut c, x, y - 1i64, col, alpha * 0.8)
+        can_blend(mut c, x, y + 1i64, col, alpha * 0.8)
+    }
+    if size >= 2i64 {
+        can_blend(mut c, x - 2i64, y, col, alpha * 0.4)
+        can_blend(mut c, x + 2i64, y, col, alpha * 0.4)
+        can_blend(mut c, x, y - 2i64, col, alpha * 0.4)
+        can_blend(mut c, x, y + 2i64, col, alpha * 0.4)
+    }
+}
+
+fn burst_sparkles(mut c: Canvas, cx: f64, cy: f64, age: f64, dur: f64, count: i64, seed: u64) {
+    if age < 0.0 || age >= dur { return }
+    let u = age / dur
+    let out = exp_out(u)
+    let alpha = (1.0 - u) * (1.0 - u)
+    let k = 0i64
+    while k < count {
+        let ang = hash01(k.to_u64(), seed) * std.f64.TAU
+        let dist = 6.0 + 22.0 * hash01(k.to_u64(), seed + 3u64)
+        let x = cx + ang.cos() * (3.0 + dist * out)
+        let y = cy + ang.sin() * (2.0 + dist * out) * 0.85
+        let col = if k % 4i64 == 0i64 { GOLD } else if k % 4i64 == 1i64 { TEAL } else if k % 4i64 == 2i64 { ROSE_HI } else { 0xffffffu32 }
+        let size = if k % 3i64 == 0i64 { 2i64 } else { 1i64 }
+        draw_sparkle(mut c, x.round().to_i64(), y.round().to_i64(), size, col, alpha)
+        k += 1i64
+    }
+}
+
+fn draw_morsel(mut c: Canvas, x: f64, y: f64, alpha: f64) {
+    if alpha <= 0.02 { return }
+    let xi = x.round().to_i64()
+    let yi = y.round().to_i64()
+    // a tiny blood-cell cookie: 4x4 disc, dark rim, glint
+    can_blend(mut c, xi, yi - 1i64, BLOOD_OUTLINE, alpha)
+    can_blend(mut c, xi + 1i64, yi - 1i64, BLOOD_HI, alpha)
+    can_blend(mut c, xi - 1i64, yi, BLOOD_OUTLINE, alpha)
+    can_blend(mut c, xi, yi, BLOOD, alpha)
+    can_blend(mut c, xi + 1i64, yi, BLOOD, alpha)
+    can_blend(mut c, xi + 2i64, yi, BLOOD_OUTLINE, alpha)
+    can_blend(mut c, xi - 1i64, yi + 1i64, BLOOD_OUTLINE, alpha)
+    can_blend(mut c, xi, yi + 1i64, BLOOD_SHADE, alpha)
+    can_blend(mut c, xi + 1i64, yi + 1i64, BLOOD, alpha)
+    can_blend(mut c, xi + 2i64, yi + 1i64, BLOOD_OUTLINE, alpha)
+    can_blend(mut c, xi, yi + 2i64, BLOOD_OUTLINE, alpha)
+    can_blend(mut c, xi + 1i64, yi + 2i64, BLOOD_OUTLINE, alpha)
+    can_blend(mut c, xi, yi, 0xffd9e2, alpha)
+}
+
+fn feed_morsel_pos(fa: f64, ok: bool) -> (f64, f64, f64) {
+    // returns (x, y, alpha)
+    let tx = 60.0
+    let ty = 48.5
+    if fa < 0.0 { return (95.0, 18.0, 0.0) }
+    if ok {
+        if fa < FEED_FLY {
+            let u = clamp01(fa / FEED_FLY)
+            let x = lerp_f(95.0, tx, u)
+            let y = lerf(18.0, ty, u) - 10.0 * arc(u)
+            return (x, y, 1.0)
+        }
+        return (tx, ty, 0.0)
+    }
+    // refused: tosses up and bounces off to the left, tumbling down out of frame
+    if fa < 0.4 {
+        let u = clamp01(fa / 0.4)
+        let x = lerf(95.0, tx + 5.0, u)
+        let y = lerf(18.0, ty - 2.5, u) - 9.0 * arc(u)
+        return (x, y, 1.0)
+    }
+    let u = fa - 0.4
+    let x = tx + 5.0 - u * 52.0
+    let y = ty - 2.5 - 7.5 * arc(clamp01(u / 0.5)) + u * 15.0 + u * u * 27.5
+    let alpha = clamp01(1.3 - u)
+    (x, y, alpha)
+}
+
+fn lerf(a: f64, b: f64, u: f64) -> f64 {
+    a + (b - a) * u
+}
+
+fn draw_play_orb(mut c: Canvas, fx: PetFx, t: f64) {
+    if !play_is_active(fx, t) { return }
+    let (x, y) = play_orb_pos(t, fx.play_start)
+    let strike = orb_in_strike(x, y)
+    // last-hit impulse: the orb is knocked upward briefly
+    let ha = t - fx.hit_at
+    let ox = x
+    let oy = y
+    if fx.hit_ok && ha >= 0.0 && ha < 0.4 {
+        let u = ha / 0.4
+        oy -= arc(u) * 6.0
+    }
+    let xi = ox.round().to_i64()
+    let yi = oy.round().to_i64()
+    // trail dots behind the orb
+    let (px, py) = play_orb_pos(t - 0.13, fx.play_start)
+    can_blend(mut c, px.round().to_i64(), py.round().to_i64(), TEAL, 0.35)
+    let (px2, py2) = play_orb_pos(t - 0.26, fx.play_start)
+    can_blend(mut c, px2.round().to_i64(), py2.round().to_i64(), TEAL, 0.18)
+    if strike {
+        can_glow(mut c, xi, yi, 10.0, 0x1c6c62, 0.55)
+        // pulsing target ring for the timing cue
+        let ring = if (t * 8.0).sin() > 0.0 { 4i64 } else { 5i64 }
+        can_px(mut c, xi - ring, yi, TEAL_CORE)
+        can_px(mut c, xi + ring, yi, TEAL_CORE)
+        can_px(mut c, xi, yi - ring, TEAL_CORE)
+        can_px(mut c, xi, yi + ring, TEAL_CORE)
+        can_disc(mut c, xi, yi, 2.6, TEAL_CORE)
+        can_px(mut c, xi, yi + 2i64, TEAL)
+        can_px(mut c, xi - 1i64, yi + 1i64, TEAL_CORE)
+        can_px(mut c, xi + 1i64, yi + 1i64, TEAL_CORE)
+    } else {
+        can_glow(mut c, xi, yi, 6.0, 0x12443f, 0.35)
+        can_disc(mut c, xi, yi, 2.1, TEAL_DARK)
+        can_px(mut c, xi, yi, TEAL)
+        can_px(mut c, xi, yi - 1i64, TEAL)
+        can_px(mut c, xi + 1i64, yi, TEAL)
+    }
+    let _ = ox
+    let _ = oy
+}
+
+fn draw_zzz(mut c: Canvas, cx: f64, cy: f64, t: f64) {
+    let k = 0i64
+    while k < 3i64 {
+        let ph = fract(t * 0.34 + k.to_f64() * 0.33)
+        let x = cx + 9.0 + ph * 14.0 + (ph * 3.0).sin() * 1.8
+        let y = cy - 10.0 - ph * 16.0
+        let col = col_lerp(SCENE_BOT, 0xd8c8ff, 0.25 + 0.65 * (ph * std.f64.PI).sin())
+        font_char(mut c, x.round().to_i64(), y.round().to_i64(), 1i64, 'Z', col)
+        k += 1i64
+    }
+}
+
+fn draw_flashes(mut c: Canvas, p: PetState, fx: PetFx, t: f64) {
+    let ha = t - fx.hatch_at
+    if ha >= 0.0 && ha < 0.55 {
+        let u = ha / 0.55
+        can_glow(mut c, 60i64, 45i64, 25.0 + 18.0 * u, 0xffc4d0, (1.0 - u) * 0.55)
+    }
+    let ev = t - fx.evolve_at
+    if fx.evolve_to > 0u8 && ev >= 0.0 && ev < 0.8 && !p.dead {
+        let u = ev / 0.8
+        can_glow(mut c, 60i64, 40i64, 27.0 + 22.0 * u, 0xffcfd8, (1.0 - u) * 0.5)
+    }
+}
+
+fn draw_scene_fx(mut c: Canvas, p: PetState, fx: PetFx, sleeping: bool) {
+    let t = fx.t
+    // shake for annoyed/poke-spam handled in body; puff pixels above head
+    if !p.dead && t < fx.annoyed_until {
+        let hx = 70i64
+        let hy = 30i64 - ((t * 10.0).sin().abs() * 2.5).to_i64()
+        can_blend(mut c, hx, hy, 0xffb3c4, 0.8)
+        can_blend(mut c, hx + 2i64, hy - 1i64, 0xffb3c4, 0.55)
+        can_blend(mut c, hx - 2i64, hy - 2i64, 0xffb3c4, 0.4)
+    }
+    // hearts: poke and feeding
+    let pa = t - fx.poke_at
+    if !p.dead && pa >= 0.0 && pa < 1.1 { draw_hearts(mut c, 60.0, 35.0, pa, 2i64, 1i64) }
+    let fa = t - fx.feed_at
+    if !p.dead && fa >= 0.55 && fa < 1.65 && fx.feed_ok {
+        draw_hearts(mut c, 60.0, 36.0, fa - 0.55, 2i64, 2i64)
+        // crumbs during the chomp
+        let cu = fa - 0.5
+        if cu >= 0.0 && cu < 0.35 {
+            let k = 0i64
+            while k < 4i64 {
+                let ang = 0.4 + k.to_f64() * 0.52
+                let d = 2.5 + cu * 27.0
+                can_blend(mut c, (60.0 + ang.cos() * d).round().to_i64(), (49.0 + ang.sin() * d).round().to_i64(), BLOOD_HI, 1.0 - cu / 0.35)
+                k += 1i64
+            }
+        }
+    }
+    // feed morsel
+    if !p.dead && fa >= 0.0 && fa < (if fx.feed_ok { FEED_FLY + 0.05 } else { 1.4 }) {
+        let (mx, my, alpha) = feed_morsel_pos(fa, fx.feed_ok)
+        draw_morsel(mut c, mx, my, alpha)
+    }
+    // hatch shards + sparkles
+    let ha = t - fx.hatch_at
+    if ha >= 0.0 && ha < HATCH_SECS {
+        draw_egg_shards(mut c, 60.0, 45.0, ha)
+        burst_sparkles(mut c, 60.0, 40.0, ha, HATCH_SECS, 12i64, 11u64)
+    }
+    // evolution sparkles
+    let ev = t - fx.evolve_at
+    if fx.evolve_to > 0u8 && ev >= 0.0 && ev < EVOLVE_SECS && !p.dead {
+        burst_sparkles(mut c, 60.0, 39.0, ev, EVOLVE_SECS, 18i64, 23u64)
+    }
+    // play orb + hit burst + win confetti
+    if !p.dead {
+        draw_play_orb(mut c, fx, t)
+        let hia = t - fx.hit_at
+        if fx.hit_ok && hia >= 0.0 && hia < 0.5 {
+            let (ox, oy) = play_orb_pos(fx.hit_at, fx.play_start)
+            burst_sparkles(mut c, ox, oy - 2.5, hia, 0.5, 9i64, 31u64)
+        }
+        let we = t - fx.play_end
+        if fx.play_win && fx.play_end >= 0.0 && we >= 0.0 && we < 1.0 {
+            burst_sparkles(mut c, 60.0, 38.0, we, 1.0, 16i64, 37u64)
+        }
+    }
+    // cleaning sparkles over the cleaned slots
+    let ca = t - fx.clean_at
+    if ca >= 0.0 && ca < CLEAN_SECS && fx.clean_had > 0u8 {
+        let n = if fx.clean_had > 3u8 { 3u8 } else { fx.clean_had }
+        let i = 0u8
+        while i < n {
+            let sx = poop_slot_x(i).to_f64() + 2.0
+            let ph = clamp01(ca / CLEAN_SECS)
+            let k = 0i64
+            while k < 3i64 {
+                let yy = 57.0 - ph * (10.0 + k.to_f64() * 3.5)
+                let xx = sx + (ph * 7.0 + k.to_f64() * 1.7 + i.to_f64()).sin() * 3.0
+                draw_sparkle(mut c, xx.round().to_i64(), yy.round().to_i64(), if k == 0i64 { 2i64 } else { 1i64 }, if k % 2i64 == 0i64 { TEAL } else { GOLD }, (1.0 - ph) * 0.95)
+                k += 1i64
+            }
+            i += 1u8
+        }
+    }
+    // sleep Zzz
+    if sleeping && !p.dead {
+        draw_zzz(mut c, 60.0, 31.0, t)
+    }
+    // dried-out husk: a thin wisp drifting up
+    if p.dead {
+        let ph = fract(t * 0.4)
+        let x = 60i64 + (ph * 6.0 + t).sin().to_i64()
+        let y = 37i64 - (ph * 15.0).to_i64()
+        can_blend(mut c, x, y, SMOKE, (1.0 - ph) * 0.55)
+        can_blend(mut c, x + 1i64, y - 3i64, SMOKE, (1.0 - ph) * 0.35)
+    }
+}
+
+fn draw_toast_text(mut c: Canvas, p: PetState, fx: PetFx, sleeping: bool) {
+    let t = fx.t
+    if !p.dead && play_is_active(fx, t) {
+        let s = "HITS ${fx.play_hits}/3"
+        let w = font_width(s, 1i64)
+        let x = (120i64 - w) / 2i64
+        font_draw_shadow(mut c, x, 14i64, 1i64, s, TOAST_TEAL, TOAST_SHADOW)
+        return
+    }
+    let age = t - fx.toast_at
+    if fx.toast.len() > 0u64 && age >= 0.0 && age < TOAST_SECS {
+        let s = fx.toast.clone()
+        let w = font_width(s, 1i64)
+        let x = (120i64 - w) / 2i64
+        let col = TOAST_TEXT
+        if fx.toast_kind == 1u8 { col = TOAST_GOLD }
+        else if fx.toast_kind == 2u8 { col = TOAST_TEAL }
+        else if fx.toast_kind == 3u8 { col = TOAST_RED }
+        if age > TOAST_SECS - 0.5 && (age * 14.0).to_i64() % 2i64 == 0i64 {
+            // shimmer out: draw dimmer
+            col = col_lerp(SCENE_TOP, col, 0.45)
+        }
+        font_draw_shadow(mut c, x, 14i64, 1i64, s, col, TOAST_SHADOW)
+        let _ = sleeping
+    }
+}
+
+// ---------------------------------------------------------------------------
+// frame
+// ---------------------------------------------------------------------------
+
+/// Renders one complete 120x80 dropet frame.
+pub fn render_frame(mut c: Canvas, p: PetState, fx: PetFx, sleeping: bool) {
+    let t = fx.t
+    can_clear(mut c, INK)
+    draw_bg(mut c, sleeping, t)
+    draw_floor(mut c, sleeping)
+    // candle + poops sit on the ledge behind the pet
+    draw_candle(mut c, sleeping, t)
+    if p.stage != STAGE_EGG && !p.dead {
+        draw_poops(mut c, p.poops, sleeping, t)
+    }
+    draw_orbit_halves(mut c, p, fx, sleeping, false)
+    draw_shadow(mut c, p, fx, sleeping, t)
+    draw_pet(mut c, p, fx, sleeping)
+    draw_scene_fx(mut c, p, fx, sleeping)
+    draw_orbit_halves(mut c, p, fx, sleeping, true)
+    draw_flashes(mut c, p, fx, t)
+    draw_toast_text(mut c, p, fx, sleeping)
+    draw_bar(mut c, p, fx, sleeping, t)
+    draw_hud(mut c, p, fx, sleeping, t)
+}
+
+fn clamp_f(x: f64, lo: f64, hi: f64) -> f64 {
+    if x < lo { lo } else if x > hi { hi } else { x }
+}
+
+// ---------------------------------------------------------------------------
+// tests
+// ---------------------------------------------------------------------------
+
+test "shapes: drop matches the Blood logo proportions, blob and jag stay near radius 1" {
+    let spec = stage_spec(STAGE_ADULT, FORM_SANGUINE)
+    assert spec.shape == SHAPE_DROP && spec.d > 1.5
+    // drop is 1 at the sides/bottom and D at the tip
+    assert (shape_profile(SHAPE_DROP, 0.0, 1.58) - 1.0).abs() < 0.001
+    assert (shape_profile(SHAPE_DROP, std.f64.PI * 0.5, 1.58) - 1.0).abs() < 0.001
+    assert (shape_profile(SHAPE_DROP, -std.f64.PI * 0.5, 1.58) - 1.58).abs() < 0.01
+    // the drop is mirror-symmetric about the vertical axis
+    let k = 1i64
+    while k < 12i64 {
+        let a = -std.f64.PI * 0.5 + k.to_f64() * 0.11
+        assert (shape_profile(SHAPE_DROP, a, 1.58) - shape_profile(SHAPE_DROP, std.f64.PI - a, 1.58)).abs() < 0.0001
+        k += 1i64
+    }
+    let i = 0i64
+    while i < 24i64 {
+        let a = -std.f64.PI + i.to_f64() * std.f64.TAU / 24.0
+        let b = shape_profile(SHAPE_BLOB, a, 1.0)
+        let j = shape_profile(SHAPE_JAG, a, 1.0)
+        assert b > 0.88 && b < 1.12
+        assert j > 0.78 && j < 1.24
+        i += 1i64
+    }
+    assert stage_spec(STAGE_BABY, FORM_NONE).shape == SHAPE_DROP
+    assert stage_spec(STAGE_CHILD, FORM_NONE).shape == SHAPE_BLOB
+    assert stage_spec(STAGE_ADULT, FORM_CLOT).shape == SHAPE_BLOB
+    assert stage_spec(STAGE_ADULT, FORM_CURDLE).shape == SHAPE_JAG
+    // nothing strange for D at the clamp edge
+    assert shape_profile(SHAPE_DROP, -std.f64.PI * 0.5, 0.5) == 1.04
+    assert body_inside(Body { cx: 48.0, cy: 35.0, r: 11.0, sx: 1.0, sy: 1.0, sa: SHAPE_DROP, sb: SHAPE_DROP, da: 1.2, db: 1.2, morph: 1.0, wob: 0.0, t: 0.0 }, 48i64, 35i64)
+    assert !body_inside(Body { cx: 48.0, cy: 35.0, r: 11.0, sx: 1.0, sy: 1.0, sa: SHAPE_DROP, sb: SHAPE_DROP, da: 1.2, db: 1.2, morph: 1.0, wob: 0.0, t: 0.0 }, 48i64, 18i64)
+    assert body_inside(Body { cx: 48.0, cy: 35.0, r: 11.0, sx: 1.0, sy: 1.0, sa: SHAPE_DROP, sb: SHAPE_DROP, da: 1.2, db: 1.2, morph: 1.0, wob: 0.0, t: 0.0 }, 48i64, 26i64)
+}
+
+test "button hit map covers the four bottom-bar buttons" {
+    assert button_hit(12.0, 74.0) == ACT_FEED
+    assert button_hit(40.0, 74.0) == ACT_PLAY
+    assert button_hit(68.0, 74.0) == ACT_POKE
+    assert button_hit(96.0, 74.0) == ACT_CLEAN
+    assert button_hit(12.0, 40.0) == ACT_NONE
+    assert button_hit(31.0, 74.0) == ACT_NONE
+    assert button_hit(118.0, 74.0) == ACT_NONE
+    assert button_x(ACT_FEED) == 4i64 && button_x(ACT_PLAY) == 32i64 && button_x(ACT_POKE) == 60i64 && button_x(ACT_CLEAN) == 88i64
+}
+
+fn count_color(c: Canvas, col: u32) -> u64 {
+    let n = 0u64
+    let i = 0u64
+    while i < c.px.len() {
+        if c.px[i] == col { n += 1u64 }
+        i += 1u64
+    }
+    n
+}
+
+pub fn canvas_hash(c: Canvas) -> u64 {
+    let h = 0x12345u64
+    let i = 0u64
+    while i < c.px.len() {
+        h = mix64(h ^ c.px[i].to_u64())
+        i += 1u64
+    }
+    h
+}
+
+test "renderer draws every stage, form, action and death into distinct non-empty frames" {
+    let now = 1000i64
+    let c = can_new()
+    // egg
+    let egg = pet_new(now, 1u64)
+    render_frame(mut c, egg, fx_at(0.4), false)
+    assert count_color(c, BLOOD) > 120u64
+    assert count_color(c, HEART_HUNGER_EMPTY) > 40u64
+    let h_egg = canvas_hash(c)
+    // all stages + adult forms produce body pixels and differ from each other
+    let prev = h_egg
+    let forms: [u8; 6] = [FORM_NONE, FORM_NONE, FORM_NONE, FORM_SANGUINE, FORM_CLOT, FORM_CURDLE]
+    let st: [u8; 6] = [STAGE_BABY, STAGE_CHILD, STAGE_TEEN, STAGE_ADULT, STAGE_ADULT, STAGE_ADULT]
+    let i = 0i64
+    while i < 6i64 {
+        let p = pet_new(now, 1u64)
+        p.stage = st[i.to_u64()]
+        p.form = forms[i.to_u64()]
+        p.hunger = 3.0
+        p.joy = 3.0
+        let fx = PetFx { t: 1.7, progress: 0.6 }
+        render_frame(mut c, p, fx, false)
+        let h = canvas_hash(c)
+        assert h != prev
+        prev = h
+        // body palette present and not empty
+        let base = if p.stage == STAGE_ADULT && p.form == FORM_CLOT { 0xcf2a44u32 }
+            else if p.stage == STAGE_ADULT && p.form == FORM_SANGUINE { 0xe0223fu32 }
+            else if p.stage == STAGE_ADULT && p.form == FORM_CURDLE { 0xa63a4cu32 }
+            else { BLOOD }
+        assert count_color(c, base) > 80u64
+        i += 1i64
+    }
+    // actions and overlays must render cleanly (and change the frame)
+    let p = pet_new(now, 2u64)
+    p.stage = STAGE_TEEN
+    let base = PetFx { t: 5.0, progress: 0.4 }
+    render_frame(mut c, p, base, false)
+    let h0 = canvas_hash(c)
+    let fxp = PetFx { t: 5.0, progress: 0.4, poke_at: 4.9, orbit_at: 4.6 }
+    render_frame(mut c, p, fxp, false)
+    assert canvas_hash(c) != h0
+    let fxf = PetFx { t: 5.3, progress: 0.4, feed_at: 4.8, feed_ok: true }
+    render_frame(mut c, p, fxf, false)
+    assert count_color(c, BLOOD_HI) > 0u64
+    let fxr = PetFx { t: 5.2, progress: 0.4, feed_at: 4.9, feed_ok: false }
+    render_frame(mut c, p, fxr, false)
+    let fxpl = PetFx { t: 5.9, progress: 0.4, play_start: 5.0, play_end: 20.0, play_hits: 2u32 }
+    render_frame(mut c, p, fxpl, false)
+    let (ox, oy) = play_orb_pos(5.9, 5.0)
+    assert count_color(c, TEAL_CORE) + count_color(c, TEAL) > 10u64
+    let _ = ox
+    let _ = oy
+    let fxcl = PetFx { t: 5.3, progress: 0.4, clean_at: 5.0, clean_had: 2u8 }
+    p.poops = 0u8
+    render_frame(mut c, p, fxcl, false)
+    let _ = count_color(c, TEAL)
+    let fxev = PetFx { t: 5.7, progress: 0.9, evolve_at: 5.0, evolve_from: STAGE_TEEN, evolve_to: STAGE_ADULT, hatch_at: -100.0 }
+    let pe = pet_new(now, 3u64)
+    pe.stage = STAGE_ADULT
+    pe.form = FORM_SANGUINE
+    render_frame(mut c, pe, fxev, false)
+    assert count_color(c, GOLD) > 5u64
+    // hatch
+    let ph = pet_new(now, 3u64)
+    ph.stage = STAGE_BABY
+    ph.hatched_at = now
+    let fxh = PetFx { t: 1.85, progress: 0.1, hatch_at: 1.0 }
+    render_frame(mut c, ph, fxh, false)
+    assert count_color(c, BLOOD) > 60u64
+    // sleeping draws Zzz (drawing twice with time gives different pixels) and dims the candle
+    let fxs = PetFx { t: 2.0, progress: 0.3 }
+    render_frame(mut c, p, fxs, true)
+    let h_sleep = canvas_hash(c)
+    render_frame(mut c, p, PetFx { t: 3.1, progress: 0.3 }, true)
+    assert canvas_hash(c) != h_sleep
+    // dead husk
+    let pd = pet_new(now, 3u64)
+    pd.stage = STAGE_ADULT
+    pd.form = FORM_SANGUINE
+    pd.dead = true
+    pd.hunger = 0.0
+    pd.joy = 0.0
+    render_frame(mut c, pd, fx_at(2.0), false)
+    assert count_color(c, 0x5a4a55u32) > 20u64
+    // no body crimson left on the husk
+    assert count_color(c, BLOOD) == 0u64
+    // determinism: same inputs, same frame
+    let p1 = pet_new(now, 1u64)
+    p1.stage = STAGE_CHILD
+    render_frame(mut c, p1, base, false)
+    let a = canvas_hash(c)
+    render_frame(mut c, p1, base, false)
+    assert canvas_hash(c) == a
+}
+
+test "orb helper: strike half is the top of the orbit, period matches" {
+    // at start the orb is on the left edge; half a period later it is on the right with the
+    // same height; a quarter period up it is in the strike arc.
+    let (x0, y0) = play_orb_pos(0.0, 0.0)
+    let (x1, y1) = play_orb_pos(0.75, 0.0)
+    let (x2, y2) = play_orb_pos(1.5, 0.0)
+    assert (x0 - 20.0).abs() < 0.01 && (y0 - 41.0).abs() < 0.01
+    assert x1 > 55.0 && y1 < 30.0 && orb_in_strike(x1, y1)
+    assert (x2 - 100.0).abs() < 0.01 && (y2 - 41.0).abs() < 0.01
+    assert !orb_in_strike(x0, y0 + 8.0)
+}

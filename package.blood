@@ -1,0 +1,16 @@
+/// `dropet`: a tiny blood-drop desktop pet that grows as you poke, feed and play with it.
+///
+/// A pure-Blood pixel-art virtual pet: a 96x64 animated scene (rendered in the terminal through
+/// the Kitty graphics protocol or truecolor half-blocks, and in a native always-on-top window
+/// through `dropet_window`). The drop is a synthesis of the classic Tamagotchi care loop, the
+/// Grok Bot avatar language (flat shapes, two white tick eyes, motion as status) and the Blood
+/// language's teardrop logo.
+///
+/// Direct dependencies: none outside `std`.
+Package {
+    name: "dropet"
+    version: "0.1.0"
+    src: "."
+    entry: "dropet.main"
+    caps: [.Fs, .Net, .Process, .Env, .Stdio, .Tty, .Clock, .Random, .Scheduler]
+}

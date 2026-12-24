@@ -1,0 +1,827 @@
+/// The pet's life: state, Tamagotchi-style care simulation, growth, care mistakes, adult
+/// branches and the plain-text save format. No UI and no clock calls (all times are passed in),
+/// so everything here is deterministic and testable.
+namespace dropet
+
+pub const VERSION: str = "0.1.0"
+pub const SAVE_VERSION: u64 = 1u64
+
+// ---- stages (Tamagotchi P1: egg -> baby -> child -> teen -> adult) -------------------------
+pub const STAGE_EGG: u8 = 0u8
+pub const STAGE_BABY: u8 = 1u8
+pub const STAGE_CHILD: u8 = 2u8
+pub const STAGE_TEEN: u8 = 3u8
+pub const STAGE_ADULT: u8 = 4u8
+
+// ---- adult forms chosen by lifetime care quality -------------------------------------------
+pub const FORM_NONE: u8 = 0u8
+pub const FORM_SANGUINE: u8 = 1u8   // good care (Blood-logo drop + crown)
+pub const FORM_CLOT: u8 = 2u8       // normal care (chubby blob)
+pub const FORM_CURDLE: u8 = 3u8     // poor care (jaggy cloud)
+
+pub const MAX_HEARTS: f64 = 4.0
+
+// ---- timing --------------------------------------------------------------------------------
+/// Egg auto-hatches after this many seconds; three pokes hatch it sooner (classic "a few
+/// minutes", compressed so the first stage is reachable in a coffee break).
+pub const HATCH_AGE: i64 = 90i64
+pub const HATCH_POKES: u64 = 3u64
+
+/// Stage-up gates: both real elapsed age AND care earned during the stage must be met. Care
+/// comes from feeding (+2), poking (+1), cleaning (+1 per poop) and playing (+1 per orb hit,
+/// max 3 per game; winning also restores a joy heart). This is the core "grows as you poke it
+/// and play/feed" loop: an engaged session reaches BABY->CHILD in ~2 minutes, TEEN in ~10, and
+/// an adult form in ~30-40 minutes; closing the app keeps aging in real time.
+pub const BABY_MIN_AGE: i64 = 120i64      // 2 min
+pub const BABY_CARE: u64 = 8u64
+pub const CHILD_MIN_AGE: i64 = 600i64     // 10 min
+pub const CHILD_CARE: u64 = 24u64
+pub const TEEN_MIN_AGE: i64 = 1800i64     // 30 min
+pub const TEEN_CARE: u64 = 48u64
+
+/// Heart drains: a full belly lasts ~2 hours, full joy ~2h40m; sleep (23:00-07:00 local) drains
+/// at 1/4 speed.
+pub const HUNGER_DRAIN_SECS: f64 = 1800.0  // 1 heart per 30 min awake
+pub const JOY_DRAIN_SECS: f64 = 2400.0     // 1 heart per 40 min awake
+pub const SLEEP_DRAIN_MULT: f64 = 0.25
+/// Average awake fraction over a 24h day (16h awake, 8h asleep at 1/4 speed) for offline
+/// catch-up math.
+pub const SLEEP_AVG_FACTOR: f64 = 0.71875
+
+/// A care mistake: a heart meter left empty longer than this.
+pub const MISTAKE_GRACE: i64 = 480i64      // 8 min
+/// With both meters empty this long the drop dries out ("dies"); a new egg can then start.
+pub const STARVE_DEATH: i64 = 43200i64     // 12 h
+
+// transient animation/logic cooldowns (seconds, wall or anim clock)
+pub const POKE_BOND_COOLDOWN: f64 = 1.0
+pub const FEED_COOLDOWN: f64 = 1.6
+pub const PLAY_ROUND_SECS: f64 = 15.0
+pub const PLAY_ORBIT_SECS: f64 = 3.0
+pub const PLAY_HITS_TO_WIN: u32 = 3u32
+pub const ANNOY_WINDOW: f64 = 0.5
+pub const ANNOY_DURATION: f64 = 2.2
+
+pub fn stage_name(stage: u8) -> str {
+    if stage == STAGE_EGG { "EGG" }
+    else if stage == STAGE_BABY { "BABY" }
+    else if stage == STAGE_CHILD { "CHILD" }
+    else if stage == STAGE_TEEN { "TEEN" }
+    else { "ADULT" }
+}
+
+pub fn form_name(form: u8) -> str {
+    if form == FORM_SANGUINE { "SANGUINE" }
+    else if form == FORM_CLOT { "CLOT" }
+    else if form == FORM_CURDLE { "CURDLE" }
+    else { "" }
+}
+
+/// The word shown in the top-right HUD: adult forms show their species name; a dried-out pet
+/// shows DRIED.
+pub fn pet_label(p: PetState) -> str {
+    if p.dead { return "DRIED" }
+    if p.stage == STAGE_ADULT && p.form != FORM_NONE { return form_name(p.form) }
+    stage_name(p.stage)
+}
+
+pub fn care_needed(stage: u8) -> u64 {
+    if stage == STAGE_BABY { BABY_CARE }
+    else if stage == STAGE_CHILD { CHILD_CARE }
+    else if stage == STAGE_TEEN { TEEN_CARE }
+    else { 0u64 }
+}
+
+pub fn age_needed(stage: u8) -> i64 {
+    if stage == STAGE_BABY { BABY_MIN_AGE }
+    else if stage == STAGE_CHILD { CHILD_MIN_AGE }
+    else if stage == STAGE_TEEN { TEEN_MIN_AGE }
+    else { 0i64 }
+}
+
+/// Hearts as drawn in the HUD: nearest whole heart (4.0 down to 3.5 still shows 4 hearts).
+pub fn hearts_shown(v: f64) -> u64 {
+    let x = if v < 0.0 { 0.0 } else if v > MAX_HEARTS { MAX_HEARTS } else { v }
+    let n = (x + 0.5).floor().to_u64()
+    if n > 4u64 { 4u64 } else { n }
+}
+
+/// Adult branch from lifetime care mistakes (P1's care-quality evolution, simplified to one
+/// axis): 0-1 mistakes -> Sanguine (good), 2-4 -> Clot (normal), 5+ -> Curdle (poor).
+pub fn adult_form_for(mistakes: u64) -> u8 {
+    if mistakes <= 1u64 { FORM_SANGUINE }
+    else if mistakes <= 4u64 { FORM_CLOT }
+    else { FORM_CURDLE }
+}
+
+pub fn local_hour_of(local_secs: i64) -> i64 {
+    let s = local_secs % 86400i64
+    let s2 = if s < 0i64 { s + 86400i64 } else { s }
+    s2 / 3600i64
+}
+
+/// Night schedule: the drop sleeps 23:00-06:59 local time.
+pub fn sleep_hour(hour: i64) -> bool {
+    hour >= 23i64 || hour < 7i64
+}
+
+pub struct PetState {
+    pub version: u64 = 1u64
+    pub gen: u64 = 1u64
+    pub stage: u8 = STAGE_EGG
+    pub form: u8 = FORM_NONE
+    pub dead: bool = false
+    pub born_at: i64 = 0i64
+    pub stage_at: i64 = 0i64
+    pub hatched_at: i64 = 0i64
+    pub dead_at: i64 = 0i64
+    pub last_seen: i64 = 0i64
+    pub hunger: f64 = 4.0
+    pub joy: f64 = 4.0
+    pub bond: u64 = 0u64
+    pub care_stage: u64 = 0u64
+    pub mistakes: u64 = 0u64
+    pub zero_since: i64 = 0i64
+    pub hunger_zero_since: i64 = 0i64
+    pub joy_zero_since: i64 = 0i64
+    pub hunger_mistake: bool = false
+    pub joy_mistake: bool = false
+    pub weight: u64 = 5u64
+    pub poops: u8 = 0u8
+    pub poops_due: u8 = 0u8
+    pub poop_due_at: i64 = 0i64
+    pub egg_pokes: u64 = 0u64
+    pub feeds: u64 = 0u64
+    pub plays: u64 = 0u64
+    pub pokes: u64 = 0u64
+    pub cleans: u64 = 0u64
+}
+
+/// A fresh egg. `gen` is the lineage number (1 for the first pet).
+pub fn pet_new(now: i64, gen: u64) -> PetState {
+    PetState {
+        gen: if gen < 1u64 { 1u64 } else { gen }
+        born_at: now
+        stage_at: now
+        last_seen: now
+        hunger: MAX_HEARTS
+        joy: MAX_HEARTS
+        weight: 5u64
+    }
+}
+
+/// A new egg after a dried-out pet, keeping the generation counter.
+pub fn pet_new_egg(now: i64, old: PetState) -> PetState {
+    pet_new(now, old.gen + 1u64)
+}
+
+/// What an advance did (so the runtime can kick off hatch/evolve/death/poop animations).
+@derive(Copy)
+pub struct Advance {
+    pub hatched: bool = false
+    pub evolved: bool = false
+    pub evolved_from: u8 = 0u8
+    pub new_form: u8 = 0u8
+    pub died: bool = false
+    pub pooped: bool = false
+}
+
+pub fn pet_hatch(mut pet: PetState, now: i64) {
+    pet.stage = STAGE_BABY
+    pet.hatched_at = now
+    pet.stage_at = now
+    pet.care_stage = 0u64
+    pet.egg_pokes = 0u64
+    pet.hunger = MAX_HEARTS
+    pet.joy = MAX_HEARTS
+    pet.poops_due = 0u8
+    pet.poop_due_at = 0i64
+}
+
+/// Pokes the egg. Returns an `Advance` with `hatched = true` when the shell cracks open.
+pub fn pet_egg_poke(mut pet: PetState, now: i64) -> Advance {
+    let adv = Advance {}
+    if pet.dead || pet.stage != STAGE_EGG { return adv }
+    pet.egg_pokes += 1u64
+    if pet.egg_pokes >= HATCH_POKES {
+        pet_hatch(mut pet, now)
+        adv.hatched = true
+    }
+    adv
+}
+
+/// Advances the simulation to `now`. `sleep_factor` is the drain multiplier over the elapsed
+/// interval: live ticks pass 1.0 (awake) or 0.25 (asleep); offline catch-up passes
+/// `SLEEP_AVG_FACTOR`. Handles auto-hatching, heart drain, care mistakes, digestion/poop,
+/// drying out, and stage evolution, returning what changed.
+pub fn pet_advance(mut pet: PetState, now: i64, sleep_factor: f64) -> Advance {
+    let adv = Advance {}
+    if pet.last_seen <= 0i64 {
+        pet.last_seen = now
+        if pet.stage_at <= 0i64 { pet.stage_at = now }
+        if pet.born_at <= 0i64 { pet.born_at = now }
+        return adv
+    }
+    if now <= pet.last_seen {
+        if now > pet.last_seen { pet.last_seen = now }
+        return adv
+    }
+    let from = pet.last_seen
+    let dt = now - from
+    if pet.dead {
+        pet.last_seen = now
+        return adv
+    }
+    if pet.stage == STAGE_EGG {
+        if now - pet.stage_at >= HATCH_AGE {
+            pet_hatch(mut pet, now)
+            adv.hatched = true
+        }
+        pet.last_seen = now
+        return adv
+    }
+
+    let fac = if sleep_factor < 0.0 { 0.0 } else if sleep_factor > 1.0 { 1.0 } else { sleep_factor }
+    let rh = fac / HUNGER_DRAIN_SECS
+    let rj = fac / JOY_DRAIN_SECS
+    let h0 = pet.hunger
+    let j0 = pet.joy
+    let dt_f = dt.to_f64()
+
+    // Analytic time each meter reached zero inside this interval (for offline care mistakes).
+    let h_hit = if h0 <= 0.015 {
+        if pet.hunger_zero_since > 0i64 { pet.hunger_zero_since } else { from }
+    } else if rh > 0.0 {
+        let tt = from + (h0 / rh).to_i64()
+        if tt <= now { tt } else { 0i64 }
+    } else { 0i64 }
+    let j_hit = if j0 <= 0.015 {
+        if pet.joy_zero_since > 0i64 { pet.joy_zero_since } else { from }
+    } else if rj > 0.0 {
+        let tt = from + (j0 / rj).to_i64()
+        if tt <= now { tt } else { 0i64 }
+    } else { 0i64 }
+
+    let nh = h0 - rh * dt_f
+    pet.hunger = if nh < 0.0 { 0.0 } else if nh > MAX_HEARTS { MAX_HEARTS } else { nh }
+    let nj = j0 - rj * dt_f
+    pet.joy = if nj < 0.0 { 0.0 } else if nj > MAX_HEARTS { MAX_HEARTS } else { nj }
+
+    if pet.hunger <= 0.015 {
+        pet.hunger = 0.0
+        if pet.hunger_zero_since == 0i64 { pet.hunger_zero_since = if h_hit > 0i64 { h_hit } else { from } }
+        if !pet.hunger_mistake && now - pet.hunger_zero_since >= MISTAKE_GRACE {
+            pet.mistakes += 1u64
+            pet.hunger_mistake = true
+        }
+    } else {
+        pet.hunger_zero_since = 0i64
+        pet.hunger_mistake = false
+    }
+    if pet.joy <= 0.015 {
+        pet.joy = 0.0
+        if pet.joy_zero_since == 0i64 { pet.joy_zero_since = if j_hit > 0i64 { j_hit } else { from } }
+        if !pet.joy_mistake && now - pet.joy_zero_since >= MISTAKE_GRACE {
+            pet.mistakes += 1u64
+            pet.joy_mistake = true
+        }
+    } else {
+        pet.joy_zero_since = 0i64
+        pet.joy_mistake = false
+    }
+
+    if pet.hunger <= 0.015 && pet.joy <= 0.015 {
+        if pet.zero_since == 0i64 {
+            let zs = if pet.hunger_zero_since > pet.joy_zero_since { pet.hunger_zero_since } else { pet.joy_zero_since }
+            pet.zero_since = if zs > 0i64 { zs } else { now }
+        }
+        if now - pet.zero_since >= STARVE_DEATH {
+            pet.dead = true
+            pet.dead_at = pet.zero_since + STARVE_DEATH
+            adv.died = true
+            pet.last_seen = now
+            return adv
+        }
+    } else {
+        pet.zero_since = 0i64
+    }
+
+    // Digestion: each pending poop lands (max 3 on the ledge).
+    let guard = 0u32
+    while pet.poops_due > 0u8 && pet.poop_due_at > 0i64 && now >= pet.poop_due_at && pet.poops < 3u8 && guard < 4u32 {
+        pet.poops += 1u8
+        pet.poops_due -= 1u8
+        adv.pooped = true
+        if pet.poops_due > 0u8 && pet.poops < 3u8 {
+            pet.poop_due_at = pet.poop_due_at + 45i64
+        } else {
+            pet.poop_due_at = 0i64
+            pet.poops_due = 0u8
+        }
+        guard += 1u32
+    }
+
+    // Evolution: age AND care earned in this stage.
+    if pet.stage >= STAGE_BABY && pet.stage < STAGE_ADULT {
+        let na = age_needed(pet.stage)
+        let nc = care_needed(pet.stage)
+        let age_ok = now - pet.stage_at >= na
+        let care_ok = pet.care_stage >= nc
+        if age_ok && care_ok {
+            let prev = pet.stage
+            pet.stage = if pet.stage >= STAGE_ADULT { STAGE_ADULT } else { pet.stage + 1u8 }
+            pet.care_stage = 0u64
+            pet.stage_at = now
+            adv.evolved = true
+            adv.evolved_from = prev
+            if pet.stage == STAGE_ADULT {
+                pet.form = adult_form_for(pet.mistakes)
+                adv.new_form = pet.form
+            }
+        }
+    }
+    pet.last_seen = now
+    adv
+}
+
+/// Feeds a meal. Refused when dead, still an egg, or the belly already reads 4 hearts.
+pub fn pet_feed(mut pet: PetState, now: i64) -> bool {
+    if pet.dead || pet.stage == STAGE_EGG { return false }
+    if hearts_shown(pet.hunger) >= 4u64 { return false }
+    pet.hunger += 1.0
+    if pet.hunger > MAX_HEARTS { pet.hunger = MAX_HEARTS }
+    pet.hunger_zero_since = 0i64
+    pet.hunger_mistake = false
+    pet.bond += 2u64
+    pet.care_stage += 2u64
+    pet.weight += 1u64
+    pet.feeds += 1u64
+    if pet.poops_due < 3u8 { pet.poops_due += 1u8 }
+    if pet.poop_due_at == 0i64 {
+        pet.poop_due_at = now + 38i64 + (hash2(pet.feeds, now.to_u64()) % 28u64).to_i64()
+    }
+    true
+}
+
+/// Care reward for one play session: +1 bond per orb hit (capped at 3) and, on a win, one joy
+/// heart and a little weight loss. Returns the care points awarded.
+pub fn pet_play_reward(mut pet: PetState, hits: u32, won: bool) -> u64 {
+    if pet.dead || pet.stage == STAGE_EGG { return 0u64 }
+    if hits == 0u32 && !won { return 0u64 }
+    let h = if hits > PLAY_HITS_TO_WIN { PLAY_HITS_TO_WIN.to_u64() } else { hits.to_u64() }
+    pet.bond += h
+    pet.care_stage += h
+    if won {
+        pet.joy += 1.0
+        if pet.joy > MAX_HEARTS { pet.joy = MAX_HEARTS }
+        pet.joy_zero_since = 0i64
+        pet.joy_mistake = false
+        if pet.weight > 3u64 { pet.weight -= 1u64 }
+        pet.plays += 1u64
+    }
+    h
+}
+
+/// Care reward for a poke (the caller enforces the cooldown / anti-spam rules).
+pub fn pet_poke_reward(mut pet: PetState) -> bool {
+    if pet.dead || pet.stage == STAGE_EGG { return false }
+    pet.bond += 1u64
+    pet.care_stage += 1u64
+    pet.pokes += 1u64
+    true
+}
+
+/// Cleans the ledge. Returns how many poops were removed (each gives +1 bond/care).
+pub fn pet_clean(mut pet: PetState) -> u64 {
+    let n = pet.poops.to_u64()
+    pet.poops = 0u8
+    if n > 0u64 {
+        pet.bond += n
+        pet.care_stage += n
+        pet.cleans += 1u64
+    }
+    n
+}
+
+/// Progress toward the next stage, 0..1: both the age gate and the care gate must fill; the
+/// bar shows the smaller of the two, so it is full exactly when the pet is ready to evolve.
+pub fn stage_progress(pet: PetState, now: i64) -> f64 {
+    if pet.dead { return 0.0 }
+    if pet.stage == STAGE_EGG {
+        let a = (now - pet.stage_at).to_f64() / HATCH_AGE.to_f64()
+        let b = pet.egg_pokes.to_f64() / HATCH_POKES.to_f64()
+        let m = if a > b { a } else { b }
+        return clamp01(m)
+    }
+    if pet.stage >= STAGE_ADULT { return 1.0 }
+    let na = age_needed(pet.stage)
+    let nc = care_needed(pet.stage)
+    let fa = if na > 0i64 { (now - pet.stage_at).to_f64() / na.to_f64() } else { 1.0 }
+    let fc = if nc > 0u64 { pet.care_stage.to_f64() / nc.to_f64() } else { 1.0 }
+    let m = if fa < fc { fa } else { fc }
+    clamp01(m)
+}
+
+// ---------------------------------------------------------------------------
+// plain-text save format (stable, human-readable, forgiving on parse)
+// ---------------------------------------------------------------------------
+
+fn pet_put_i64(mut s: str, key: str, n: i64) {
+    s.push(key)
+    s.push("=")
+    s.push_i64(n)
+    s.push("\n")
+}
+
+pub fn pet_serialize(p: PetState) -> str {
+    let s = "dropet=1\n"
+    pet_put_i64(mut s, "v", SAVE_VERSION.to_i64())
+    pet_put_i64(mut s, "gen", p.gen.to_i64())
+    pet_put_i64(mut s, "stage", p.stage.to_i64())
+    pet_put_i64(mut s, "form", p.form.to_i64())
+    pet_put_i64(mut s, "dead", if p.dead { 1i64 } else { 0i64 })
+    pet_put_i64(mut s, "born", p.born_at)
+    pet_put_i64(mut s, "stage_at", p.stage_at)
+    pet_put_i64(mut s, "hatched", p.hatched_at)
+    pet_put_i64(mut s, "dead_at", p.dead_at)
+    pet_put_i64(mut s, "last_seen", p.last_seen)
+    pet_put_i64(mut s, "hunger_m", (p.hunger * 1000.0).round().to_i64())
+    pet_put_i64(mut s, "joy_m", (p.joy * 1000.0).round().to_i64())
+    pet_put_i64(mut s, "bond", p.bond.to_i64())
+    pet_put_i64(mut s, "care_stage", p.care_stage.to_i64())
+    pet_put_i64(mut s, "mistakes", p.mistakes.to_i64())
+    pet_put_i64(mut s, "zero_since", p.zero_since)
+    pet_put_i64(mut s, "h_zero_since", p.hunger_zero_since)
+    pet_put_i64(mut s, "j_zero_since", p.joy_zero_since)
+    pet_put_i64(mut s, "h_mistake", if p.hunger_mistake { 1i64 } else { 0i64 })
+    pet_put_i64(mut s, "j_mistake", if p.joy_mistake { 1i64 } else { 0i64 })
+    pet_put_i64(mut s, "weight", p.weight.to_i64())
+    pet_put_i64(mut s, "poops", p.poops.to_i64())
+    pet_put_i64(mut s, "poops_due", p.poops_due.to_i64())
+    pet_put_i64(mut s, "poop_due_at", p.poop_due_at)
+    pet_put_i64(mut s, "egg_pokes", p.egg_pokes.to_i64())
+    pet_put_i64(mut s, "feeds", p.feeds.to_i64())
+    pet_put_i64(mut s, "plays", p.plays.to_i64())
+    pet_put_i64(mut s, "pokes", p.pokes.to_i64())
+    pet_put_i64(mut s, "cleans", p.cleans.to_i64())
+    s
+}
+
+fn pet_find_eq(s: str) -> Option<u64> {
+    let i = 0u64
+    while i < s.len() {
+        if std.text.byte(s, i) == 61u8 { return .Some(i) }
+        i += 1u64
+    }
+    .None
+}
+
+fn pet_clamp_u8(v: i64, lo: i64, hi: i64) -> u8 {
+    let x = if v < lo { lo } else if v > hi { hi } else { v }
+    x.to_u8()
+}
+
+fn pet_clamp_f(v: i64, lo: f64, hi: f64) -> f64 {
+    let x = v.to_f64() / 1000.0
+    if x < lo { lo } else if x > hi { hi } else { x }
+}
+
+fn pet_nonneg(v: i64) -> i64 {
+    if v < 0i64 { 0i64 } else { v }
+}
+
+/// Parses the save text. Returns `.None` when it isn't a dropet save at all.
+pub fn pet_parse(text: str) -> Option<PetState> {
+    let out = PetState {}
+    let saw = false
+    let i = 0u64
+    let n = text.len()
+    while i < n {
+        let j = i
+        let nl = i
+        let found_nl = false
+        while j < n && !found_nl {
+            if std.text.byte(text, j) == 10u8 {
+                found_nl = true
+            } else {
+                j += 1u64
+            }
+        }
+        nl = j
+        let line = text[i..nl].trim()
+        if line.len() > 0u64 {
+            let eqo = pet_find_eq(line)
+            if eqo is .Some(eq) {
+                let k = line[0u64..eq].trim()
+                let v = line[eq + 1u64..line.len()].trim()
+                let iv = std.text.parse_i64(v) ?? 0i64
+                if k == "dropet" { saw = true }
+                else if k == "v" { out.version = pet_nonneg(iv).to_u64() }
+                else if k == "gen" { out.gen = pet_nonneg(iv).to_u64() }
+                else if k == "stage" { out.stage = pet_clamp_u8(iv, 0i64, 4i64) }
+                else if k == "form" { out.form = pet_clamp_u8(iv, 0i64, 3i64) }
+                else if k == "dead" { out.dead = iv != 0i64 }
+                else if k == "born" { out.born_at = pet_nonneg(iv) }
+                else if k == "stage_at" { out.stage_at = pet_nonneg(iv) }
+                else if k == "hatched" { out.hatched_at = pet_nonneg(iv) }
+                else if k == "dead_at" { out.dead_at = pet_nonneg(iv) }
+                else if k == "last_seen" { out.last_seen = pet_nonneg(iv) }
+                else if k == "hunger_m" { out.hunger = pet_clamp_f(iv, 0.0, MAX_HEARTS) }
+                else if k == "joy_m" { out.joy = pet_clamp_f(iv, 0.0, MAX_HEARTS) }
+                else if k == "bond" { out.bond = pet_nonneg(iv).to_u64() }
+                else if k == "care_stage" { out.care_stage = pet_nonneg(iv).to_u64() }
+                else if k == "mistakes" { out.mistakes = pet_nonneg(iv).to_u64() }
+                else if k == "zero_since" { out.zero_since = pet_nonneg(iv) }
+                else if k == "h_zero_since" { out.hunger_zero_since = pet_nonneg(iv) }
+                else if k == "j_zero_since" { out.joy_zero_since = pet_nonneg(iv) }
+                else if k == "h_mistake" { out.hunger_mistake = iv != 0i64 }
+                else if k == "j_mistake" { out.joy_mistake = iv != 0i64 }
+                else if k == "weight" { out.weight = pet_nonneg(iv).to_u64() }
+                else if k == "poops" { out.poops = pet_clamp_u8(iv, 0i64, 3i64) }
+                else if k == "poops_due" { out.poops_due = pet_clamp_u8(iv, 0i64, 3i64) }
+                else if k == "poop_due_at" { out.poop_due_at = pet_nonneg(iv) }
+                else if k == "egg_pokes" { out.egg_pokes = pet_nonneg(iv).to_u64() }
+                else if k == "feeds" { out.feeds = pet_nonneg(iv).to_u64() }
+                else if k == "plays" { out.plays = pet_nonneg(iv).to_u64() }
+                else if k == "pokes" { out.pokes = pet_nonneg(iv).to_u64() }
+                else if k == "cleans" { out.cleans = pet_nonneg(iv).to_u64() }
+            }
+        }
+        i = if found_nl { nl + 1u64 } else { n }
+    }
+    if !saw { return .None }
+    if out.gen < 1u64 { out.gen = 1u64 }
+    if out.weight < 1u64 { out.weight = 1u64 }
+    if out.stage == STAGE_EGG {
+        out.hunger = MAX_HEARTS
+        out.joy = MAX_HEARTS
+        out.form = FORM_NONE
+        out.dead = false
+    }
+    if out.stage == STAGE_ADULT && out.form == FORM_NONE {
+        out.form = adult_form_for(out.mistakes)
+    }
+    if out.stage != STAGE_ADULT { out.form = FORM_NONE }
+    .Some(out)
+}
+
+// ---------------------------------------------------------------------------
+// tests
+// ---------------------------------------------------------------------------
+
+test "hearts, stage labels and adult branches" {
+    assert hearts_shown(4.0) == 4u64 && hearts_shown(3.6) == 4u64 && hearts_shown(3.4) == 3u64
+    assert hearts_shown(0.4) == 0u64 && hearts_shown(0.5) == 1u64 && hearts_shown(-2.0) == 0u64
+    assert stage_name(STAGE_EGG) == "EGG" && stage_name(STAGE_TEEN) == "TEEN"
+    assert adult_form_for(0u64) == FORM_SANGUINE && adult_form_for(1u64) == FORM_SANGUINE
+    assert adult_form_for(2u64) == FORM_CLOT && adult_form_for(4u64) == FORM_CLOT
+    assert adult_form_for(5u64) == FORM_CURDLE && form_name(FORM_CURDLE) == "CURDLE"
+    let p = pet_new(1000i64, 1u64)
+    assert pet_label(p) == "EGG"
+    assert care_needed(STAGE_BABY) == 8u64 && age_needed(STAGE_TEEN) == 1800i64
+    assert local_hour_of(1000i64) == 0i64 && local_hour_of(86400i64 + 23i64 * 3600i64) == 23i64
+    assert local_hour_of(-1800i64) == 23i64
+    assert sleep_hour(23i64) && sleep_hour(3i64) && !sleep_hour(7i64) && !sleep_hour(22i64)
+}
+
+test "egg hatches after three pokes or 90 seconds" {
+    let now = 10_000i64
+    let a = pet_new(now, 1u64)
+    assert pet_label(a) == "EGG"
+    let adv1 = pet_egg_poke(mut a, now + 5i64)
+    assert !adv1.hatched && a.egg_pokes == 1u64
+    let _ = pet_egg_poke(mut a, now + 6i64)
+    let adv3 = pet_egg_poke(mut a, now + 7i64)
+    assert adv3.hatched && a.stage == STAGE_BABY
+    assert a.hatched_at == now + 7i64 && a.stage_at == now + 7i64 && a.egg_pokes == 0u64
+    assert a.hunger == 4.0 && a.joy == 4.0
+    // Timeout hatch.
+    let b = pet_new(now, 1u64)
+    let adv_t = pet_advance(mut b, now + HATCH_AGE - 1i64, 1.0)
+    assert !adv_t.hatched && b.stage == STAGE_EGG
+    let adv_h = pet_advance(mut b, now + HATCH_AGE, 1.0)
+    assert adv_h.hatched && b.stage == STAGE_BABY
+    // A baby is not affected by egg pokes.
+    let adv_n = pet_egg_poke(mut b, now + HATCH_AGE + 1i64)
+    assert !adv_n.hatched && b.egg_pokes == 0u64
+}
+
+test "feeding, fullness, care and digestion" {
+    let now = 50_000i64
+    let p = pet_new(now, 1u64)
+    assert !pet_feed(mut p, now) // eggs don't eat
+    let _ = pet_egg_poke(mut p, now)
+    let _ = pet_egg_poke(mut p, now)
+    let _ = pet_egg_poke(mut p, now)
+    assert p.stage == STAGE_BABY && p.hunger == 4.0
+    // Full: refused, no bond.
+    assert !pet_feed(mut p, now)
+    assert p.bond == 0u64 && p.feeds == 0u64
+    // Pokes earn bond.
+    assert pet_poke_reward(mut p) && p.bond == 1u64 && p.care_stage == 1u64
+    // Drain 1.2 hearts, then feed.
+    let t = now + 1400i64
+    let a1 = pet_advance(mut p, t, 1.0)
+    assert !a1.evolved
+    assert p.hunger > 3.2 && p.hunger < 3.3 // 1400s / 1800 = 0.778 drained
+    assert hearts_shown(p.hunger) == 3u64
+    assert pet_feed(mut p, t)
+    assert p.hunger == 4.0 && p.bond == 3u64 && p.care_stage == 3u64
+    assert p.weight == 6u64 && p.feeds == 1u64 && p.poops_due == 1u8 && p.poop_due_at > t
+    // Digestion lands one poop at its due time.
+    let due = p.poop_due_at
+    let a2 = pet_advance(mut p, due - 1i64, 1.0)
+    assert !a2.pooped && p.poops == 0u8
+    let a3 = pet_advance(mut p, due, 1.0)
+    assert a3.pooped && p.poops == 1u8 && p.poops_due == 0u8 && p.poop_due_at == 0i64
+    // Cleaning gives one care per poop.
+    let before = p.care_stage
+    assert pet_clean(mut p) == 1u64
+    assert p.poops == 0u8 && p.care_stage == before + 1u64 && p.cleans == 1u64
+    assert pet_clean(mut p) == 0u64 // nothing to clean
+}
+
+test "growth needs both age and care; adult form follows care quality" {
+    let now = 100_000i64
+    let p = pet_new(now, 1u64)
+    let _ = pet_egg_poke(mut p, now)
+    let _ = pet_egg_poke(mut p, now)
+    let _ = pet_egg_poke(mut p, now)
+    assert p.stage == STAGE_BABY
+    // Enough care (8) but not enough age: stays baby.
+    let k = 0u64
+    while k < 8u64 { assert pet_poke_reward(mut p); k += 1u64 }
+    assert p.care_stage == 8u64
+    let e0 = pet_advance(mut p, now + 119i64, 1.0)
+    assert !e0.evolved && p.stage == STAGE_BABY && p.care_stage == 8u64
+    // Enough age: evolves to child, care resets, age resets.
+    let e1 = pet_advance(mut p, now + 120i64, 1.0)
+    assert e1.evolved && e1.evolved_from == STAGE_BABY && p.stage == STAGE_CHILD
+    assert p.care_stage == 0u64 && p.stage_at == now + 120i64
+    assert stage_progress(p, p.stage_at) == 0.0
+    // Feed care without age: still child.
+    let _ = pet_play_reward(mut p, 3u32, true)
+    assert p.care_stage == 3u64 && p.joy == 4.0
+    let _ = pet_advance(mut p, p.stage_at + 599i64, 1.0)
+    assert p.stage == STAGE_CHILD
+    // No care: stays child even after the age gate.
+    let _ = pet_advance(mut p, p.stage_at + 600i64, 1.0)
+    assert p.stage == STAGE_CHILD && p.care_stage == 3u64
+}
+
+test "adult branch: good, normal and poor care" {
+    // Helper shape: hatch, then reach adult with controlled mistakes by feeding/poking.
+    let now = 1_000_000i64
+    let cases = 3u64
+    let c = 0u64
+    while c < cases {
+        let p = pet_new(now, 1u64)
+        let _ = pet_egg_poke(mut p, now)
+        let _ = pet_egg_poke(mut p, now)
+        let _ = pet_egg_poke(mut p, now)
+        // Set the mistake count directly (erratic care), then satisfy the gates.
+        p.mistakes = if c == 0u64 { 1u64 } else if c == 1u64 { 3u64 } else { 6u64 }
+        p.care_stage = 8u64
+        let e1 = pet_advance(mut p, now + 120i64, 1.0)
+        assert e1.evolved && p.stage == STAGE_CHILD
+        p.care_stage = 24u64
+        let e2 = pet_advance(mut p, p.stage_at + 600i64, 1.0)
+        assert e2.evolved && p.stage == STAGE_TEEN
+        p.care_stage = 48u64
+        let e3 = pet_advance(mut p, p.stage_at + 1800i64, 1.0)
+        assert e3.evolved && p.stage == STAGE_ADULT
+        let want = if c == 0u64 { FORM_SANGUINE } else if c == 1u64 { FORM_CLOT } else { FORM_CURDLE }
+        assert e3.new_form == want && p.form == want && p.care_stage == 0u64
+        assert pet_label(p) == form_name(want)
+        // Adult is final; more time/care never overshoots the stage.
+        p.care_stage = 999u64
+        let e4 = pet_advance(mut p, p.stage_at + 99999i64, 1.0)
+        assert !e4.evolved && p.stage == STAGE_ADULT
+        c += 1u64
+    }
+}
+
+test "drain, sleep factor, care mistakes and drying out" {
+    let now = 2_000_000i64
+    let p = pet_new(now, 1u64)
+    let _ = pet_egg_poke(mut p, now)
+    let _ = pet_egg_poke(mut p, now)
+    let _ = pet_egg_poke(mut p, now)
+    // 2 hours awake empties hunger (4 * 1800s) and leaves ~1 heart of joy (2h / 40min = 3 drained).
+    let a = pet_advance(mut p, now + 7200i64, 1.0)
+    assert p.hunger == 0.0 && !a.died
+    assert p.joy > 0.9 && p.joy < 1.1
+    // No mistake yet (hunger only just hit zero).
+    assert p.mistakes == 0u64 && p.hunger_zero_since > now
+    // 8 minutes later: one hunger care mistake, counted once.
+    let a2 = pet_advance(mut p, now + 7200i64 + MISTAKE_GRACE, 1.0)
+    assert p.mistakes == 1u64 && p.hunger_mistake
+    let _ = pet_advance(mut p, now + 7200i64 + MISTAKE_GRACE + 60i64, 1.0)
+    assert p.mistakes == 1u64
+    // Eating resets the mistake latch for the next incident.
+    assert pet_feed(mut p, now + 7600i64)
+    assert !p.hunger_mistake && p.hunger_zero_since == 0i64
+    // Sleep drains at a quarter of the speed.
+    let q = pet_new(now, 1u64)
+    let _ = pet_egg_poke(mut q, now)
+    let _ = pet_egg_poke(mut q, now)
+    let _ = pet_egg_poke(mut q, now)
+    let _ = pet_advance(mut q, now + 7200i64, SLEEP_DRAIN_MULT)
+    assert q.hunger > 2.99 && q.hunger < 3.01 // 2h * 0.25 / 30min = 1 heart
+    assert q.joy > 3.2 && q.joy < 3.3
+}
+
+test "death after 12h with both meters empty, and new egg generations" {
+    let now = 3_000_000i64
+    let p = pet_new(now, 1u64)
+    let _ = pet_egg_poke(mut p, now)
+    let _ = pet_egg_poke(mut p, now)
+    let _ = pet_egg_poke(mut p, now)
+    p.joy = 0.0
+    // Hunger drains to zero after 4 * 1800 = 7200s; both are then zero.
+    let a1 = pet_advance(mut p, now + 7200i64, 1.0)
+    // Joy was already empty at the start, so its care mistake has landed; hunger only just hit 0.
+    assert !a1.died && p.zero_since > now && p.mistakes == 1u64 && p.joy_mistake && !p.hunger_mistake
+    // Hunger's care mistake lands 8 minutes later; counted once each.
+    let a2 = pet_advance(mut p, now + 7200i64 + MISTAKE_GRACE + 5i64, 1.0)
+    assert !a2.died && p.mistakes == 2u64
+    // Just short of 12h both zero: alive.
+    let t_zero = p.zero_since
+    let a3 = pet_advance(mut p, t_zero + STARVE_DEATH - 1i64, 1.0)
+    assert !a3.died && !p.dead
+    let a4 = pet_advance(mut p, t_zero + STARVE_DEATH, 1.0)
+    assert a4.died && p.dead && pet_label(p) == "DRIED"
+    // Dead pets ignore food and pokes; advancing stays dead.
+    assert !pet_feed(mut p, t_zero + STARVE_DEATH + 10i64)
+    assert !pet_poke_reward(mut p)
+    let a5 = pet_advance(mut p, t_zero + STARVE_DEATH + 500i64, 1.0)
+    assert !a5.evolved && p.dead
+    // A new egg bumps the generation and resets everything.
+    let q = pet_new_egg(t_zero + STARVE_DEATH + 600i64, p)
+    assert q.gen == 2u64 && q.stage == STAGE_EGG && !q.dead && q.bond == 0u64
+}
+
+test "offline catch-up computes zero crossings analytically" {
+    let now = 4_000_000i64
+    let p = pet_new(now, 1u64)
+    let _ = pet_egg_poke(mut p, now)
+    let _ = pet_egg_poke(mut p, now)
+    let _ = pet_egg_poke(mut p, now)
+    // Gone for 5 hours awake-equivalent: both meters are empty, both mistakes counted, alive.
+    let later = now + 5i64 * 3600i64
+    let a = pet_advance(mut p, later, SLEEP_AVG_FACTOR)
+    assert p.hunger == 0.0 && p.joy == 0.0
+    // hunger empties after 7200/0.71875 = 10017s, joy after 9600/0.71875 = 13356s; both > 8 min ago.
+    assert p.mistakes == 2u64 && !a.died && p.zero_since > now
+    let zero = p.zero_since
+    // 11h later still alive, 1h more: dead at the 12h mark.
+    let a2 = pet_advance(mut p, zero + STARVE_DEATH - 10i64, SLEEP_AVG_FACTOR)
+    assert !a2.died && !p.dead
+    let a3 = pet_advance(mut p, zero + STARVE_DEATH, SLEEP_AVG_FACTOR)
+    assert a3.died && p.dead
+}
+
+test "save text round trips and rejects non-saves" {
+    let now = 5_000_000i64
+    let p = pet_new(now, 3u64)
+    let _ = pet_egg_poke(mut p, now)
+    let _ = pet_egg_poke(mut p, now)
+    let _ = pet_egg_poke(mut p, now)
+    p.hunger = 2.345
+    p.joy = 1.5
+    p.bond = 12u64
+    p.care_stage = 5u64
+    p.mistakes = 2u64
+    p.weight = 7u64
+    p.poops = 2u8
+    p.poops_due = 1u8
+    p.poop_due_at = now + 40i64
+    p.egg_pokes = 0u64
+    p.feeds = 4u64
+    p.plays = 1u64
+    p.pokes = 9u64
+    p.cleans = 2u64
+    p.hunger_zero_since = 123i64
+    p.joy_mistake = true
+    let text = pet_serialize(p)
+    let got = pet_parse(text)
+    assert got is .Some
+    let q = match got { .Some(v) => v, .None => PetState {} }
+    assert q.gen == 3u64 && q.stage == STAGE_BABY && q.dead == false
+    assert q.born_at == now && q.stage_at == p.stage_at && q.last_seen == now
+    assert q.hunger > 2.344 && q.hunger < 2.346 && q.joy == 1.5
+    assert q.bond == 12u64 && q.care_stage == 5u64 && q.mistakes == 2u64
+    assert q.weight == 7u64 && q.poops == 2u8 && q.poops_due == 1u8 && q.poop_due_at == p.poop_due_at
+    assert q.feeds == 4u64 && q.plays == 1u64 && q.pokes == 9u64 && q.cleans == 2u64
+    assert q.hunger_zero_since == 123i64 && q.joy_mistake && !q.hunger_mistake
+    // Round trip is stable.
+    assert pet_serialize(q) == text
+    // Unknown keys are ignored; missing "dropet" header is rejected.
+    assert pet_parse("hello=world\n") is .None
+    assert pet_parse("") is .None
+    let loose = pet_parse("dropet=1\nstage=9\nhunger_m=-500\nweight=0\n") ?? PetState {}
+    assert loose.stage == STAGE_ADULT && loose.hunger == 0.0 && loose.weight == 1u64
+    // Clamps make an unheaded form safe too.
+    let adult = pet_parse("dropet=1\nstage=4\nform=0\nmistakes=7\n") ?? PetState {}
+    assert adult.stage == STAGE_ADULT && adult.form == FORM_CURDLE
+}

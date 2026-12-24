@@ -1,0 +1,394 @@
+/// `dropet_window`: the dropet pet in a small native always-on-top desktop panel (or a
+/// borderless overlay). Shares the whole simulation and pixel renderer of the terminal
+/// `dropet` package; this file only opens the `pkg/ui` window, maps pointer/keyboard input to
+/// pet actions + pointer-following eyes, uploads the 120x80 frame as a crisp texture, and
+/// saves the pet.
+namespace dropet_window
+
+@derive(Copy, Eq)
+pub enum Msg {
+    Click { x: i32, y: i32, clicks: u32 }
+    Pointer { x: i32, y: i32 }
+    Leave
+    Key { code: u8 }
+}
+
+pub struct WinApp {
+    pub img: ui.ImageId = ui.ImageId.none()
+    pub img_w: f32 = 480.0
+    pub img_h: f32 = 320.0
+    pub pending_click: bool = false
+    pub click_x: i32 = 0
+    pub click_y: i32 = 0
+    pub click_clicks: u32 = 0u32
+    pub pending_key: u8 = 0u8
+    pub want_quit: bool = false
+    pub ptr_x: i32 = 0
+    pub ptr_y: i32 = 0
+    pub ptr_in: bool = false
+}
+
+impl ui.App<Msg> for WinApp {
+    fn draw(s: WinApp, mut v: ui.View<Msg>) {
+        let bg = v.style(ui.Style { bg: .Some(ui.Color.from_rgb(0x0b0710u32, 1.0)) })
+        v.col("root", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center, style: bg }) { mut v =>
+            // keys: q/Esc quit, f feed, p play/swing, Space poke/swing, c wash, n new egg,
+            // digits 1..4 = feed/play/poke/wash
+            v.key(ui.KeyIn.Escape, ui.Mods {}, Msg.Key { code: 0u8 })
+            v.key(ui.KeyIn.Char { ch: 113u32 }, ui.Mods {}, Msg.Key { code: 0u8 })
+            v.key(ui.KeyIn.Char { ch: 102u32 }, ui.Mods {}, Msg.Key { code: 1u8 })
+            v.key(ui.KeyIn.Char { ch: 112u32 }, ui.Mods {}, Msg.Key { code: 2u8 })
+            v.key(ui.KeyIn.Space, ui.Mods {}, Msg.Key { code: 3u8 })
+            v.key(ui.KeyIn.Char { ch: 99u32 }, ui.Mods {}, Msg.Key { code: 4u8 })
+            v.key(ui.KeyIn.Char { ch: 110u32 }, ui.Mods {}, Msg.Key { code: 5u8 })
+            v.key(ui.KeyIn.Char { ch: 49u32 }, ui.Mods {}, Msg.Key { code: 1u8 })
+            v.key(ui.KeyIn.Char { ch: 50u32 }, ui.Mods {}, Msg.Key { code: 2u8 })
+            v.key(ui.KeyIn.Char { ch: 51u32 }, ui.Mods {}, Msg.Key { code: 3u8 })
+            v.key(ui.KeyIn.Char { ch: 52u32 }, ui.Mods {}, Msg.Key { code: 4u8 })
+            if !s.img.is_none() {
+                v.image("pet", ui.Size { w: s.img_w, h: s.img_h }, s.img)
+            }
+            v.on_input { move e =>
+                match e.kind {
+                    .Down { button, clicks } => {
+                        if button is .Left { .Send(Msg.Click { x: e.x.to_i32(), y: e.y.to_i32(), clicks: clicks }) }
+                        else if button is .Right { .Send(Msg.Key { code: 0u8 }) }
+                        else { .Pass }
+                    }
+                    .Move => .Send(Msg.Pointer { x: e.x.to_i32(), y: e.y.to_i32() }),
+                    .Leave => .Send(Msg.Leave),
+                    _ => .Pass
+                }
+            }
+        }
+    }
+
+    fn on(mut s: WinApp, msg: Msg, mut cmds: ui.Cmds<Msg>) {
+        match msg {
+            Msg.Click { x, y, clicks } => {
+                s.pending_click = true
+                s.click_x = x
+                s.click_y = y
+                s.click_clicks = clicks
+            }
+            Msg.Pointer { x, y } => {
+                s.ptr_x = x
+                s.ptr_y = y
+                s.ptr_in = true
+            }
+            Msg.Leave => { s.ptr_in = false }
+            Msg.Key { code } => {
+                if code == 0u8 { s.want_quit = true } else { s.pending_key = code }
+            }
+        }
+    }
+}
+
+fn now_ms() -> u64 needs { std.sys.Clock } {
+    std.sys.Clock.now() / 1_000_000u64
+}
+
+fn now_unix() -> i64 needs { std.sys.Clock } {
+    std.time.wall_ns() / 1_000_000_000i64
+}
+
+/// Nearest-neighbour integer upscale of the 120x80 canvas into tight RGBA8 (alpha 255).
+fn render_rgba(mut out: Vec<u8>, c: dropet.Canvas, s: u64) {
+    out.clear()
+    let row: Vec<u8> = Vec.with_capacity<u8>(dropet.W * s * 4u64)
+    let sy = 0u64
+    while sy < dropet.H {
+        row.clear()
+        let sx = 0u64
+        while sx < dropet.W {
+            let col = c.px[sy * dropet.W + sx]
+            let r = ((col >> 16u32) & 255u32).to_u8()
+            let g = ((col >> 8u32) & 255u32).to_u8()
+            let b = (col & 255u32).to_u8()
+            let k = 0u64
+            while k < s {
+                row.push_byte(r)
+                row.push_byte(g)
+                row.push_byte(b)
+                row.push_byte(255u8)
+                k += 1u64
+            }
+            sx += 1u64
+        }
+        let k = 0u64
+        while k < s {
+            out.push_bytes(row.view_of())
+            k += 1u64
+        }
+        sy += 1u64
+    }
+}
+
+fn win_scale(vw: f64, vh: f64) -> u64 {
+    let s = 1u64
+    if vw >= 120.0 && vh >= 80.0 {
+        let sx = (vw / 120.0).floor().to_u64()
+        let sy = (vh / 80.0).floor().to_u64()
+        s = if sx < sy { sx } else { sy }
+        if s > 12u64 { s = 12u64 }
+        if s < 1u64 { s = 1u64 }
+    }
+    s
+}
+
+/// Window logical points -> canvas logical pixel coordinates for a centered 96*S x 64*S image.
+fn canvas_xy(raw_x: f64, raw_y: f64, vw: f64, vh: f64, s: u64) -> (f64, f64) {
+    let sf = s.to_f64()
+    let off_x = (vw - 120.0 * sf) * 0.5
+    let off_y = (vh - 80.0 * sf) * 0.5
+    ((raw_x - off_x) / sf, (raw_y - off_y) / sf)
+}
+
+pub fn main() -> u8 {
+    provide { ui.WindowHost, std.sys.Host } {
+        run()
+    }
+}
+
+fn run() -> u8 needs { ui.WindowHost, std.sys.Host } {
+    let args = std.os.args()
+    let cfg = dropet.app_load_config(args)
+    if cfg.parse_error.len() > 0u64 {
+        std.sys.Stdio.eprintln("dropet-window: ${cfg.parse_error}")
+        std.sys.Stdio.eprintln("try: dropet-window --help")
+        return 2u8
+    }
+    if cfg.version {
+        std.sys.Stdio.write_out("${dropet.VERSION}\n") ?? ()
+        return 0u8
+    }
+    if cfg.help {
+        std.sys.Stdio.write_out(dropet.USAGE) ?? ()
+        std.sys.Stdio.write_out("\nWINDOW MODE (dropet-window):\n  --scale S         logical pixel size: window is 120*S x 80*S (default 4 -> 480x320)\n  --borderless      override-redirect overlay fixed at the top-left, no titlebar\n  Click the pet or the bar buttons: FEED / PLAY / POKE / WASH. During PLAY, click the\n  scene (or press Space/P, or the PLAY button) while the orb glows in the upper arc.\n  Keys (titled panel): F feed, P play/swing, Space poke/swing, C wash, N new egg when dried,\n  Q/Esc quit; the titlebar close button also quits.\n  The drop's eyes follow your pointer. Always-on-top uses X11/XWayland; launch with\n  tools/run-window.sh (it unsets WAYLAND_DISPLAY so pkg/ui picks X11).\n  Borderless overlays have no titlebar and no keyboard focus on X11: use the mouse, and\n  double-click the top-right HUD corner to quit.\n") ?? ()
+        return 0u8
+    }
+    let now0 = now_unix()
+    if cfg.status {
+        return dropet.app_status(cfg, now0)
+    }
+
+    let ws0 = cfg.shot_scale
+    let ws: u64 = if ws0 < 2u64 { 2u64 } else if ws0 > 8u64 { 8u64 } else { ws0 }
+    let win_w_f: f32 = (120u64 * ws).to_u32().to_f32()
+    let win_h_f: f32 = (80u64 * ws).to_u32().to_f32()
+    let surface: ui.SurfaceMode = if cfg.borderless {
+        ui.SurfaceMode.OverlayHud { ignores_mouse: false }
+    } else {
+        ui.SurfaceMode.FloatingPanel {
+            focus: ui.PanelFocus.Activating,
+            min_w_pt: win_w_f,
+            min_h_pt: win_h_f,
+        }
+    }
+    let sh = ui.Window.open(win_w_f, win_h_f, "dropet", ui.tokens.Theme.Dark, surface)
+    if !sh.is_open() {
+        std.sys.Stdio.eprintln("dropet-window: could not open a native window (needs a display + Vulkan-capable wgpu-native)")
+        return 2u8
+    }
+    if !cfg.borderless {
+        let above = sh.set_window_level(ui.WindowLevel.Floating)
+        if !above {
+            std.sys.Stdio.eprintln("dropet-window: note: always-on-top is unavailable on this display (native Wayland cannot keep windows above others; run through tools/run-window.sh so it uses X11/XWayland)")
+        }
+    }
+
+    // ---- shared pet state (identical simulation to the terminal app)
+    let save_path = dropet.save_path_for(cfg)
+    let (p0, had0) = if cfg.demo {
+        (dropet.pet_new(now0, 1u64), false)
+    } else {
+        dropet.load_pet_live(cfg, save_path, now0)
+    }
+    let _ = had0
+    let rt = dropet.rt_new(move p0)
+    let sleeping0 = if cfg.demo { false } else { dropet.sleeping_at(rt.pet, now0, cfg.sleep, cfg.awake) }
+    rt.sleeping_prev = sleeping0
+    rt.sleeping = sleeping0
+    rt.fx.t = 0.0
+    let anim0: f64 = if cfg.has_at { cfg.at } else { 0.0 }
+
+    // ---- UI loop state
+    let w = ui.Scene.open<Msg>(64u64, win_w_f, win_h_f)
+    let text = ui.OutlineText {}
+    let app = WinApp { img_w: win_w_f, img_h: win_h_f }
+    let canvas = dropet.can_new()
+    let rgba: Vec<u8> = Vec.new<u8>()
+    let cur_scale = 0u64
+    let anim: f64 = anim0
+    let need_draw = true
+    let need_save = false
+    let frame_ms: u64 = 1000u64 / cfg.fps
+    let next_frame_ms = now_ms()
+    let last_frame_ms = next_frame_ms
+    let last_save_ms = next_frame_ms
+    let last_sleep_check_ms = 0u64
+    let ev: buf<ui.engine.HostEvent> = std.buf.filled<ui.engine.HostEvent>(32u64, ui.engine.HostEvent { kind: 0u32, mods: 0u32, a: 0, b: 0, t_ns: 0u64 })
+    let open = true
+    let presented = 0u64
+
+    while open {
+        // ---- wait for input / next frame
+        let now_t = now_ms()
+        let wait_ms: u64 = if now_t >= next_frame_ms { 1u64 } else {
+            let d = next_frame_ms - now_t
+            if d > 40u64 { 40u64 } else { d }
+        }
+        open = {
+            let into: [ui.engine.HostEvent] = std.buf.slice_mut<ui.engine.HostEvent>(mut ev, 0u64, 32u64)
+            sh.poll_inputs(wait_ms, mut into, mut w, mut app, text)
+        }
+        if !open || app.want_quit { break }
+
+        // ---- current viewport -> integer pixel scale S and image placement
+        let vp = ui.Scene.vp(w)
+        let vw = vp.w.to_f64()
+        let vh = vp.h.to_f64()
+        let s = win_scale(vw, vh)
+        if s != cur_scale {
+            cur_scale = s
+            rgba = Vec.with_capacity<u8>(120u64 * s * 80u64 * s * 4u64)
+            need_draw = true
+        }
+
+        // ---- keyboard action
+        if app.pending_key != 0u8 {
+            let code = app.pending_key
+            app.pending_key = 0u8
+            if !cfg.demo {
+                let now_s = now_unix()
+                let changed = false
+                if code == 1u8 {
+                    if dropet.rt_act(mut rt, dropet.ACT_FEED, now_s) { changed = true }
+                } else if code == 2u8 {
+                    if dropet.rt_act(mut rt, dropet.ACT_PLAY, now_s) { changed = true }
+                } else if code == 3u8 {
+                    if dropet.rt_act(mut rt, dropet.ACT_POKE, now_s) { changed = true }
+                } else if code == 4u8 {
+                    if dropet.rt_act(mut rt, dropet.ACT_CLEAN, now_s) { changed = true }
+                } else if code == 5u8 {
+                    if rt.pet.dead {
+                        if dropet.rt_act(mut rt, dropet.ACT_POKE, now_s) { changed = true }
+                    } else {
+                        let _ = dropet.rt_act(mut rt, dropet.ACT_NEW, now_s)
+                    }
+                }
+                if changed { need_save = true }
+            }
+        }
+
+        // ---- pointer click: bottom-bar buttons, scene = poke / swing, dead pet = new egg
+        if app.pending_click {
+            app.pending_click = false
+            if !cfg.demo {
+                let (cx, cy) = canvas_xy(app.click_x.to_f64(), app.click_y.to_f64(), vw, vh, s)
+                if cx >= 0.0 && cx < 120.0 && cy >= 0.0 && cy < 80.0 {
+                    // Borderless overlays have no titlebar and no keyboard focus on X11, so a
+                    // double-click in the top-right HUD corner (the "x" spot) quits.
+                    if app.click_clicks >= 2u32 && cx >= 104.0 && cy <= 13.0 {
+                        app.want_quit = true
+                    } else {
+                        let b = dropet.button_hit(cx, cy)
+                        let act = b
+                        if act == 0u8 && cy < 67.0 {
+                            act = if rt.play_active { dropet.ACT_SWING } else { dropet.ACT_POKE }
+                        }
+                        if act != 0u8 {
+                            let now_s = now_unix()
+                            if rt.pet.dead {
+                                if dropet.rt_act(mut rt, dropet.ACT_POKE, now_s) { need_save = true }
+                            } else if dropet.rt_act(mut rt, act, now_s) {
+                                need_save = true
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        if app.want_quit { break }
+
+        // ---- pointer-follow gaze for the next render
+        if !cfg.demo {
+            if app.ptr_in {
+                let (gx, gy) = canvas_xy(app.ptr_x.to_f64(), app.ptr_y.to_f64(), vw, vh, s)
+                if gx >= 0.0 && gx < 120.0 && gy >= 13.0 && gy < 67.0 {
+                    let dx = (gx - 60.0) / 30.0
+                    let dy = (gy - 39.0) / 21.0
+                    if dx < -1.0 { dx = -1.0 } else if dx > 1.0 { dx = 1.0 }
+                    if dy < -1.0 { dy = -1.0 } else if dy > 1.0 { dy = 1.0 }
+                    dropet.rt_set_gaze(mut rt, dx, dy, true)
+                } else {
+                    dropet.rt_set_gaze(mut rt, 0.0, 0.0, false)
+                }
+            } else {
+                dropet.rt_set_gaze(mut rt, 0.0, 0.0, false)
+            }
+        }
+
+        // ---- frame clock + render/upload/present
+        let now_f = now_ms()
+        let due = now_f >= next_frame_ms
+        if due || need_draw {
+            if due {
+                let dt = (now_f - last_frame_ms).to_f64() / 1000.0
+                let d = dt
+                if d > 0.12 { d = 0.12 }
+                if d < 0.0 { d = 0.0 }
+                anim += d
+                last_frame_ms = now_f
+                next_frame_ms = now_f + frame_ms
+            }
+            if cfg.demo {
+                let (p_d, fx_d, sl_d) = dropet.demo_view(anim)
+                dropet.render_frame(mut canvas, p_d, fx_d, sl_d)
+            } else {
+                let now_s = now_unix()
+                if now_f >= last_sleep_check_ms + 500u64 {
+                    last_sleep_check_ms = now_f
+                    rt.sleeping = dropet.sleeping_at(rt.pet, now_s, cfg.sleep, cfg.awake)
+                }
+                let sl = rt.sleeping
+                let dirty = dropet.rt_tick(mut rt, now_s, anim, sl)
+                if dirty { need_save = true }
+                dropet.render_frame(mut canvas, rt.pet, rt.fx, sl)
+                if need_save || now_f >= last_save_ms + 10_000u64 {
+                    let _ = dropet.pet_save_file(save_path, rt.pet)
+                    need_save = false
+                    last_save_ms = now_f
+                }
+            }
+            render_rgba(mut rgba, canvas, cur_scale)
+            let tex_w = 120u64 * cur_scale
+            let tex_h = 80u64 * cur_scale
+            let old = app.img
+            let id = sh.upload_image(rgba.view_of(), tex_w, tex_h)
+            if !id.is_none() {
+                app.img = id
+                app.img_w = tex_w.to_u32().to_f32()
+                app.img_h = tex_h.to_u32().to_f32()
+                if !old.is_none() { sh.release_image(old) }
+            }
+            w.invalidate()
+            let kind: ui.engine.FrameKind = w.step_host(app, mut sh)
+            if !(kind is ui.engine.FrameKind.Idle) {
+                let _ = sh.present(mut w, kind, w.wants_frame())
+                presented += 1u64
+            }
+            need_draw = false
+            if !due { last_frame_ms = now_f }
+        }
+    }
+
+    if !cfg.demo {
+        let _ = dropet.pet_save_file(save_path, rt.pet)
+    }
+    let _ = sh.set_window_level(ui.WindowLevel.Normal)
+    std.sys.Stdio.eprintln("dropet-window: closed after ${presented} frames")
+    sh.close()
+    0u8
+}

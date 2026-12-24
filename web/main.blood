@@ -1,0 +1,161 @@
+/// WebAssembly export surface for dropet: a thin wrapper over the shared Runtime and renderer.
+namespace dropet_web
+
+struct WebState {
+    demo: bool = false
+    rt: dropet.Runtime
+    canvas: dropet.Canvas
+}
+
+fn web_pet_from_bytes(save: [u8], now: i64) -> dropet.PetState {
+    let txt = std.bytes.to_str(save) ?? ""
+    let parsed = dropet.pet_parse(txt)
+    let p = match parsed {
+        .Some(v) => v,
+        .None => dropet.pet_new(now, 1u64),
+    }
+    if parsed is .Some {
+        // Offline catch-up at the 24h average sleep-drain factor, same as the native apps.
+        let _adv = dropet.pet_advance(mut p, now, dropet.SLEEP_AVG_FACTOR)
+    }
+    p
+}
+
+fn web_is_sleeping(p: dropet.PetState, hour: i64) -> bool {
+    if p.dead || p.stage == dropet.STAGE_EGG { return false }
+    dropet.sleep_hour(hour)
+}
+
+@export("pet_open")
+pub fn pet_open(save: [u8], now: i64, hour: i64, demo: bool) -> u64 {
+    let p = web_pet_from_bytes(save, now)
+    let rt = dropet.rt_new(move p)
+    let sl = if demo { false } else { web_is_sleeping(rt.pet, hour) }
+    rt.sleeping = sl
+    rt.sleeping_prev = sl
+    rt.fx.t = 0.0
+    rt.fx.progress = dropet.stage_progress(rt.pet, now)
+    std.hot.box_new<WebState>(WebState { demo, rt, canvas: dropet.can_new() })
+}
+
+@export("pet_close")
+pub fn pet_close(handle: u64) -> bool {
+    std.hot.try_box_drop<WebState>(handle)
+}
+
+@export("pet_set_demo")
+pub fn pet_set_demo(handle: u64, demo: bool) -> bool {
+    let .Some(s) = std.hot.try_box_take<WebState>(handle) else { return false }
+    defer { std.hot.box_put<WebState>(handle, move s) }
+    s.demo = demo
+    true
+}
+
+@export("pet_step")
+pub fn pet_step(handle: u64, now: i64, t: f64, hour: i64) -> u32 {
+    let .Some(s) = std.hot.try_box_take<WebState>(handle) else { return 0u32 }
+    defer { std.hot.box_put<WebState>(handle, move s) }
+    if s.demo { return 0u32 }
+    let sl = web_is_sleeping(s.rt.pet, hour)
+    s.rt.sleeping = sl
+    let dirty = dropet.rt_tick(mut s.rt, now, t, sl)
+    if dirty { 1u32 } else { 0u32 }
+}
+
+/// Renders the current frame into `out` as 120*80*4 RGBA bytes (alpha 255).
+@export("pet_render")
+pub fn pet_render(handle: u64, now: i64, t: f64, mut out: [u8]) -> u32 {
+    let .Some(s) = std.hot.try_box_take<WebState>(handle) else { return 0u32 }
+    defer { std.hot.box_put<WebState>(handle, move s) }
+    if s.demo {
+        let (p, fx, sl) = dropet.demo_view(t)
+        dropet.render_frame(mut s.canvas, p, fx, sl)
+    } else {
+        let _ = now
+        dropet.render_frame(mut s.canvas, s.rt.pet, s.rt.fx, s.rt.sleeping)
+    }
+    let need = dropet.W * dropet.H * 4u64
+    if out.len() < need { return 0u32 }
+    let i = 0u64
+    while i < dropet.W * dropet.H {
+        let col = s.canvas.px[i]
+        let o = i * 4u64
+        out[o] = ((col >> 16u32) & 255u32).to_u8()
+        out[o + 1u64] = ((col >> 8u32) & 255u32).to_u8()
+        out[o + 2u64] = (col & 255u32).to_u8()
+        out[o + 3u64] = 255u8
+        i += 1u64
+    }
+    need.to_u32()
+}
+
+/// A click at logical canvas coordinates (cx in 0..120, cy in 0..80). Returns 1 when state
+/// changed (save needed), 0 otherwise.
+@export("pet_click")
+pub fn pet_click(handle: u64, cx: f32, cy: f32, now: i64) -> u32 {
+    let .Some(s) = std.hot.try_box_take<WebState>(handle) else { return 0u32 }
+    defer { std.hot.box_put<WebState>(handle, move s) }
+    if s.demo { return 0u32 }
+    if s.rt.pet.dead {
+        let changed = dropet.rt_act(mut s.rt, dropet.ACT_POKE, now)
+        if changed { return 1u32 }
+        return 0u32
+    }
+    let b = dropet.button_hit(cx.to_f64(), cy.to_f64())
+    let act = if b != 0u8 {
+        b
+    } else if cy < 67.0f32 {
+        if s.rt.play_active { dropet.ACT_SWING } else { dropet.ACT_POKE }
+    } else {
+        return 0u32
+    }
+    let changed = dropet.rt_act(mut s.rt, act, now)
+    if changed { 1u32 } else { 0u32 }
+}
+
+@export("pet_gaze")
+pub fn pet_gaze(handle: u64, cx: f32, cy: f32, inside: bool) -> bool {
+    let .Some(s) = std.hot.try_box_take<WebState>(handle) else { return false }
+    defer { std.hot.box_put<WebState>(handle, move s) }
+    if s.demo { return false }
+    if inside && cy >= 13.0f32 && cy < 67.0f32 {
+        let dx = (cx.to_f64() - 60.0) / 30.0
+        let dy = (cy.to_f64() - 39.0) / 21.0
+        if dx < -1.0 { dx = -1.0 } else if dx > 1.0 { dx = 1.0 }
+        if dy < -1.0 { dy = -1.0 } else if dy > 1.0 { dy = 1.0 }
+        dropet.rt_set_gaze(mut s.rt, dx, dy, true)
+    } else {
+        dropet.rt_set_gaze(mut s.rt, 0.0, 0.0, false)
+    }
+    true
+}
+
+/// Writes the save text into `out`, returns the byte count (0 if unavailable).
+@export("pet_save_text")
+pub fn pet_save_text(handle: u64, mut out: [u8]) -> u32 {
+    let .Some(s) = std.hot.try_box_take<WebState>(handle) else { return 0u32 }
+    defer { std.hot.box_put<WebState>(handle, move s) }
+    if s.demo { return 0u32 }
+    let txt = dropet.pet_serialize(s.rt.pet)
+    let src = std.bytes.of_str(txt)
+    let n = src.len()
+    if out.len() < n { return 0u32 }
+    let i = 0u64
+    while i < n {
+        out[i] = src[i]
+        i += 1u64
+    }
+    n.to_u32()
+}
+
+/// Starts a fresh egg (generation +1), like `--reset`.
+@export("pet_reset")
+pub fn pet_reset(handle: u64, now: i64) -> u32 {
+    let .Some(s) = std.hot.try_box_take<WebState>(handle) else { return 0u32 }
+    defer { std.hot.box_put<WebState>(handle, move s) }
+    s.demo = false
+    dropet.rt_reset_egg(mut s.rt, now)
+    1u32
+}
+
+pub fn main() -> u8 { 0u8 }

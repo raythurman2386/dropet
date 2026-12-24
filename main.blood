@@ -1,0 +1,6 @@
+/// `dropet` terminal widget entry point.
+namespace dropet
+
+pub fn main() -> u8 needs { std.sys.Host, std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Tty, std.sys.Signals, std.sys.Poll, std.sys.Process, std.sys.Clock } {
+    app_main()
+}

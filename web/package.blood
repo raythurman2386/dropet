@@ -1,0 +1,20 @@
+/// `dropet_web`: the pure-Blood WebAssembly build of dropet for GitHub Pages.
+///
+/// It reuses the exact simulation and 120x80 pixel renderer of the `dropet` package (no
+/// reimplementation) and exposes a tiny export ABI for a static HTML/JS host: open/step/
+/// render/click/gaze/save text. The JS host only copies pixels to a canvas, forwards
+/// pointer events, and keeps the save text in localStorage.
+Package {
+    name: "dropet_web"
+    version: "0.1.0"
+    src: "."
+    entry: "dropet_web.main"
+    caps: [.Fs, .Net, .Process, .Env, .Stdio, .Tty, .Clock, .Random, .Scheduler]
+    ffi: Ffi { symbols: [
+        "pet_open", "pet_close", "pet_set_demo", "pet_step", "pet_render",
+        "pet_click", "pet_gaze", "pet_save_text", "pet_reset",
+    ] }
+    deps: [
+        Dep { name: "dropet", source: .Path { path: ".." }, caps: [.Fs, .Net, .Process, .Env, .Stdio, .Tty, .Clock, .Random, .Scheduler] }
+    ]
+}

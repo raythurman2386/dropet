@@ -1,0 +1,499 @@
+/// Shared pet runtime: turns wall-time ticks and player inputs (feed / play / poke / wash)
+/// into PetState transitions plus PetFx animation anchors and toasts. Both the terminal app
+/// and the native window app drive this same object, so behaviour is identical everywhere.
+namespace dropet
+
+pub const ACT_SWING: u8 = 5u8
+pub const ACT_NEW: u8 = 6u8
+
+pub struct Runtime {
+    pub pet: PetState
+    pub fx: PetFx = PetFx {}
+    pub t: f64 = 0.0
+    pub sleeping: bool = false
+    pub sleeping_prev: bool = false
+    pub last_poke: f64 = -100.0
+    pub last_poke_bond: f64 = -100.0
+    pub poke_streak: i64 = 0
+    pub feed_busy_until: f64 = -100.0
+    pub clean_at: f64 = -100.0
+    pub play_active: bool = false
+    pub play_start: f64 = -100.0
+    pub play_end: f64 = -100.0
+    pub play_hits: u32 = 0u32
+    pub play_win: bool = false
+}
+
+pub fn rt_new(move p: PetState) -> Runtime {
+    Runtime { pet: p }
+}
+
+fn rt_toast(mut rt: Runtime, text: str, kind: u8, at: f64) {
+    rt.fx.toast = text.clone()
+    rt.fx.toast_at = at
+    rt.fx.toast_kind = kind
+}
+
+fn rt_reset_fx(mut rt: Runtime) {
+    rt.fx = PetFx { t: rt.t }
+    rt.last_poke = -100.0
+    rt.last_poke_bond = -100.0
+    rt.poke_streak = 0i64
+    rt.feed_busy_until = -100.0
+    rt.clean_at = -100.0
+    rt.play_active = false
+    rt.play_start = -100.0
+    rt.play_end = -100.0
+    rt.play_hits = 0u32
+    rt.play_win = false
+}
+
+/// Starts a new egg from the dried husk (or "reincarnate"): keeps the generation counter.
+fn rt_new_egg(mut rt: Runtime) {
+    let ts = rt.pet.last_seen
+    rt.pet = pet_new_egg(ts, rt.pet)
+    rt_reset_fx(mut rt)
+    rt_toast(mut rt, "NEW EGG!", 1u8, rt.t)
+}
+
+fn rt_finish_play(mut rt: Runtime, won: bool) {
+    rt.play_active = false
+    rt.play_win = won
+    rt.fx.play_win = won
+    rt.fx.play_end = rt.t - 0.001
+    rt.fx.play_hits = rt.play_hits
+}
+
+/// One swing of the orb game: a hit only counts while the orb is in the glowing upper arc.
+fn rt_swing(mut rt: Runtime, now: i64) -> bool {
+    let (ox, oy) = play_orb_pos(rt.t, rt.play_start)
+    if orb_in_strike(ox, oy) {
+        rt.play_hits += 1u32
+        rt.fx.play_hits = rt.play_hits
+        rt.fx.hit_at = rt.t
+        rt.fx.hit_ok = true
+        rt.fx.orbit_at = rt.t
+        let _ = pet_play_reward(mut rt.pet, 1u32, false)
+        if rt.play_hits >= PLAY_HITS_TO_WIN {
+            // Winning restores a joy heart and trims a little weight (no double bond).
+            let _ = pet_play_reward(mut rt.pet, 0u32, true)
+            rt_finish_play(mut rt, true)
+            rt_toast(mut rt, "WHEE!", 2u8, rt.t + 0.05)
+        }
+        rt.pet.last_seen = rt.pet.last_seen
+        let _ = now
+        return true
+    }
+    // Missed swing: no penalty, just a little wobble from the jump.
+    rt.fx.hit_at = rt.t
+    rt.fx.hit_ok = false
+    false
+}
+
+/// Applies a player action. Returns true when persistent state changed (save the pet).
+pub fn rt_act(mut rt: Runtime, act: u8, now: i64) -> bool {
+    rt.fx.t = rt.t
+    let a = if act == ACT_SWING && !rt.play_active { ACT_POKE } else { act }
+    // A dried-out pet restarts as a new egg on any interaction.
+    if rt.pet.dead {
+        rt_new_egg(mut rt)
+        return true
+    }
+    if a == ACT_NEW {
+        // explicit new egg from a key: only offered by the caller when dead; ignore otherwise
+        return false
+    }
+    // Egg: only poking does anything.
+    if rt.pet.stage == STAGE_EGG {
+        if a == ACT_POKE {
+            rt.fx.poke_at = rt.t
+            let adv = pet_egg_poke(mut rt.pet, now)
+            if adv.hatched {
+                rt.fx.hatch_at = rt.t
+                rt.fx.orbit_at = rt.t
+                rt.fx.progress = 0.0
+                rt_toast(mut rt, "HATCHED!", 0u8, rt.t)
+                return true
+            }
+            return false
+        }
+        rt_toast(mut rt, "IT'S AN EGG", 0u8, rt.t)
+        return false
+    }
+    // Asleep: pokes only produce a grumble.
+    if rt.sleeping {
+        if a == ACT_POKE || a == ACT_SWING {
+            rt.fx.poke_at = rt.t
+            rt_toast(mut rt, "MRMPH...", 0u8, rt.t)
+        } else {
+            rt_toast(mut rt, "ZZZ...", 0u8, rt.t)
+        }
+        return false
+    }
+    // Play session in progress: poking/playing becomes a swing.
+    if rt.play_active {
+        if a == ACT_POKE || a == ACT_PLAY || a == ACT_SWING {
+            return rt_swing(mut rt, now)
+        }
+        if a == ACT_FEED || a == ACT_CLEAN {
+            rt_toast(mut rt, "FINISH PLAY!", 0u8, rt.t)
+            return false
+        }
+        return false
+    }
+
+    if a == ACT_FEED {
+        if rt.t < rt.feed_busy_until { return false }
+        if rt.t < rt.feed_busy_until + 0.0 { return false }
+        if pet_feed(mut rt.pet, now) {
+            rt.fx.feed_at = rt.t
+            rt.fx.feed_ok = true
+            rt.feed_busy_until = rt.t + FEED_TOTAL
+            rt.fx.orbit_at = rt.t + 0.7
+            rt_toast(mut rt, "YUM!", 1u8, rt.t + 0.52)
+            return true
+        }
+        // Refused: the morsel bounces off, the drop shakes its head.
+        rt.fx.feed_at = rt.t
+        rt.fx.feed_ok = false
+        rt.feed_busy_until = rt.t + 1.2
+        rt_toast(mut rt, "TOO FULL", 3u8, rt.t + 0.12)
+        return false
+    }
+    if a == ACT_CLEAN {
+        if rt.t < rt.clean_at + 0.35 { return false }
+        rt.clean_at = rt.t
+        let n = pet_clean(mut rt.pet)
+        rt.fx.clean_at = rt.t
+        rt.fx.clean_had = n.to_u8()
+        if n > 0u64 {
+            rt_toast(mut rt, "SPARKLE!", 2u8, rt.t + 0.1)
+            return true
+        }
+        rt_toast(mut rt, "ALL CLEAN", 0u8, rt.t + 0.05)
+        return false
+    }
+    if a == ACT_PLAY {
+        rt.play_active = true
+        rt.play_start = rt.t
+        rt.play_end = rt.t + PLAY_ROUND_SECS
+        rt.play_hits = 0u32
+        rt.play_win = false
+        rt.fx.play_start = rt.play_start
+        rt.fx.play_end = rt.play_end
+        rt.fx.play_hits = 0u32
+        rt.fx.play_win = false
+        rt.fx.hit_at = -100.0
+        rt.fx.hit_ok = false
+        rt.fx.toast = ""
+        return false
+    }
+    if a == ACT_POKE {
+        // Poke-spam detection: three pokes inside ANNOY_WINDOW make the drop cross.
+        if rt.t - rt.last_poke < ANNOY_WINDOW {
+            rt.poke_streak += 1i64
+        } else {
+            rt.poke_streak = 1i64
+        }
+        rt.last_poke = rt.t
+        rt.fx.poke_at = rt.t
+        if rt.poke_streak >= 3i64 {
+            rt.fx.annoyed_until = rt.t + ANNOY_DURATION
+            rt.poke_streak = 0i64
+            rt_toast(mut rt, "STOP IT!", 3u8, rt.t)
+            return false
+        }
+        if rt.t - rt.last_poke_bond >= POKE_BOND_COOLDOWN {
+            rt.last_poke_bond = rt.t
+            let _ = pet_poke_reward(mut rt.pet)
+            rt.fx.orbit_at = rt.t
+            let n = rt.pet.pokes % 3u64
+            if n == 0u64 { rt_toast(mut rt, "SQUEAK", 0u8, rt.t) }
+            else if n == 1u64 { rt_toast(mut rt, "HEE HEE", 1u8, rt.t) }
+            else { rt_toast(mut rt, "HUGS!", 0u8, rt.t) }
+            return true
+        }
+        return false
+    }
+    false
+}
+
+/// Advances the pet to wall time `now` (and animation clock `t`). Returns true when persistent
+/// state changed (hatch, evolution, poop, death, a finished game, sleep boundary).
+pub fn rt_tick(mut rt: Runtime, now: i64, t: f64, sleeping: bool) -> bool {
+    rt.t = t
+    rt.fx.t = t
+    let dirty = false
+    rt.sleeping = sleeping
+
+    let adv = pet_advance(mut rt.pet, now, if sleeping { SLEEP_DRAIN_MULT } else { 1.0 })
+    if adv.hatched {
+        rt.fx.hatch_at = t
+        rt.fx.orbit_at = t
+        rt.fx.poke_at = -100.0
+        rt_toast(mut rt, "HATCHED!", 0u8, t)
+        dirty = true
+    }
+    if adv.evolved {
+        rt.fx.evolve_at = t
+        rt.fx.evolve_from = adv.evolved_from
+        rt.fx.evolve_to = rt.pet.stage
+        rt.fx.evolve_from_form = FORM_NONE
+        rt.fx.orbit_at = t
+        if rt.pet.stage == STAGE_ADULT {
+            rt_toast(mut rt, "${form_name(rt.pet.form)}!", 1u8, t)
+        } else {
+            rt_toast(mut rt, "GREW UP!", 1u8, t)
+        }
+        if rt.play_active {
+            rt_finish_play(mut rt, false)
+        }
+        dirty = true
+    }
+    if adv.pooped { dirty = true }
+    if adv.died {
+        rt_toast(mut rt, "DRIED OUT", 3u8, t)
+        rt.fx.orbit_at = -100.0
+        if rt.play_active { rt_finish_play(mut rt, false) }
+        dirty = true
+    }
+
+    // End-of-round handling (timeout or win already finished the round in rt_swing).
+    if rt.play_active {
+        if t >= rt.play_end || rt.sleeping || rt.pet.dead {
+            let timed_out = rt.play_end - t <= 0.0001
+            let had = rt.play_hits
+            rt.play_active = false
+            rt.play_win = false
+            rt.fx.play_win = false
+            rt.fx.play_hits = had
+            rt.fx.play_end = t - 0.001
+            if timed_out && !rt.sleeping && !rt.pet.dead {
+                rt_toast(mut rt, "AWW...", 0u8, t)
+            }
+            dirty = true
+        }
+    }
+
+    // Sleep/wake transitions.
+    if rt.sleeping && !rt.sleeping_prev {
+        rt.fx.orbit_at = -100.0
+        if rt.play_active { rt_finish_play(mut rt, false) }
+        rt_toast(mut rt, "ZZZ...", 0u8, t)
+    } else if !rt.sleeping && rt.sleeping_prev {
+        rt_toast(mut rt, "GOOD MORNING", 0u8, t)
+    }
+    rt.sleeping_prev = rt.sleeping
+    rt.fx.progress = stage_progress(rt.pet, now)
+    dirty
+}
+
+/// Starts a fresh egg at wall time `now` (generation +1), resetting transient effects. Used
+/// by the web build's "new egg" button; native `--reset` does the same on disk.
+pub fn rt_reset_egg(mut rt: Runtime, now: i64) {
+    rt.pet.last_seen = now
+    rt_new_egg(mut rt)
+}
+
+/// Updates the pointer-follow gaze (window mode); normalized to -1..1 relative to the pet.
+pub fn rt_set_gaze(mut rt: Runtime, gx: f64, gy: f64, live: bool) {
+    rt.fx.gaze_x = if gx < -1.0 { -1.0 } else if gx > 1.0 { 1.0 } else { gx }
+    rt.fx.gaze_y = if gy < -1.0 { -1.0 } else if gy > 1.0 { 1.0 } else { gy }
+    rt.fx.gaze_live = live
+}
+
+/// Wall-clock helpers shared by the apps.
+pub fn local_offset_secs(now: i64) -> i64 needs { std.sys.Clock } {
+    let off: Result<i64, std.sys.IoError> = try std.sys.Clock.zone_offset(std.time.Timestamp { ns: now * 1_000_000_000i64 })
+    match off { .Ok(v) => v, .Err(_) => 0i64 }
+}
+
+pub fn sleeping_at(p: PetState, now: i64, force_sleep: bool, force_awake: bool) -> bool needs { std.sys.Clock } {
+    if force_sleep { return true }
+    if force_awake { return false }
+    if p.dead || p.stage == STAGE_EGG { return false }
+    let hour = local_hour_of(now + local_offset_secs(now))
+    sleep_hour(hour)
+}
+
+// ---------------------------------------------------------------------------
+// tests
+// ---------------------------------------------------------------------------
+
+test "feeding through the runtime: accepted with cooldown, then refused when full" {
+    let now: i64 = 50_000i64
+    let p = pet_new(now, 1u64)
+    let rt = rt_new(move p)
+    rt.t = 10.0
+    // pokes hatch the egg on the third
+    assert !rt_act(mut rt, ACT_POKE, now)
+    assert !rt_act(mut rt, ACT_POKE, now)
+    assert rt_act(mut rt, ACT_POKE, now)
+    assert rt.pet.stage == STAGE_BABY && rt.fx.hatch_at == 10.0
+    // full -> refused, no state change
+    assert !rt_act(mut rt, ACT_FEED, now)
+    assert rt.pet.feeds == 0u64 && !rt.fx.feed_ok
+    assert rt.fx.feed_at == 10.0
+    // drain some hunger through wall time (1 heart per 1800s)
+    let _ = rt_tick(mut rt, now + 1500i64, 11.4, false)
+    assert rt.pet.hunger < 3.2
+    // feed accepted, busy until the animation ends
+    assert rt_act(mut rt, ACT_FEED, now + 1500i64)
+    assert rt.pet.feeds == 1u64 && rt.fx.feed_ok && rt.fx.feed_at == 11.4
+    assert rt.pet.care_stage == 2u64
+    rt.t = 11.8
+    assert !rt_act(mut rt, ACT_FEED, now + 1500i64) // busy
+    assert rt.pet.feeds == 1u64
+    // too-full refusal after the cooldown
+    rt.t = 13.5
+    assert !rt_act(mut rt, ACT_FEED, now + 1500i64)
+    assert rt.pet.feeds == 1u64 && !rt.fx.feed_ok && rt.fx.toast == "TOO FULL"
+}
+
+test "poke runtime: bond cooldown, toast rotation, and the STOP IT spam guard" {
+    let now: i64 = 60_000i64
+    let p = pet_new(now, 1u64)
+    let rt = rt_new(move p)
+    rt.t = 5.0
+    let _ = rt_act(mut rt, ACT_POKE, now)
+    let _ = rt_act(mut rt, ACT_POKE, now)
+    let _ = rt_act(mut rt, ACT_POKE, now)
+    assert rt.pet.stage == STAGE_BABY && rt.pet.pokes == 0u64
+    // First poke earns bond; a second inside the cooldown animates but does not earn.
+    rt.t = 6.0
+    assert rt_act(mut rt, ACT_POKE, now)
+    assert rt.pet.bond == 1u64 && rt.pet.pokes == 1u64
+    rt.t = 6.4
+    assert !rt_act(mut rt, ACT_POKE, now)
+    assert rt.pet.bond == 1u64
+    // Two quick pokes in a row (3rd within the window) -> annoyed, no bond.
+    rt.t = 8.0
+    assert rt_act(mut rt, ACT_POKE, now)
+    assert rt.pet.bond == 2u64
+    rt.t = 8.2
+    assert !rt_act(mut rt, ACT_POKE, now)
+    rt.t = 8.4
+    assert !rt_act(mut rt, ACT_POKE, now)
+    assert rt.fx.annoyed_until > 8.4 && rt.fx.toast == "STOP IT!"
+    // After the annoyed period the next poke earns again (and rotates the toast).
+    rt.t = 12.0
+    let _ = rt_act(mut rt, ACT_POKE, now)
+    assert rt.pet.bond == 3u64 && rt.fx.toast == "SQUEAK"
+}
+
+test "play runtime: only the strike arc scores, three hits win a joy heart" {
+    let now: i64 = 70_000i64
+    let p = pet_new(now, 1u64)
+    let rt = rt_new(move p)
+    rt.t = 5.0
+    let _ = rt_act(mut rt, ACT_POKE, now)
+    let _ = rt_act(mut rt, ACT_POKE, now)
+    let _ = rt_act(mut rt, ACT_POKE, now)
+    assert rt.pet.stage == STAGE_BABY
+    // Make room for a joy heart.
+    rt.pet.joy = 2.0
+    rt.pet.weight = 6u64
+    rt.t = 10.0
+    assert !rt_act(mut rt, ACT_PLAY, now)
+    assert rt.play_active && rt.play_start == 10.0 && rt.play_end == 10.0 + PLAY_ROUND_SECS
+    assert rt.fx.play_start == 10.0 && rt.fx.play_hits == 0u32
+    // t=10.0: orb at left edge (x=16,y=31) -> not in strike, swing misses.
+    let _ = rt_tick(mut rt, now, 10.0, false)
+    assert !rt_act(mut rt, ACT_POKE, now)
+    assert rt.play_hits == 0u32 && rt.pet.bond == 0u64
+    // Quarter period later: top of orbit -> strike.
+    let _ = rt_tick(mut rt, now, 10.75, false)
+    assert rt_act(mut rt, ACT_SWING, now)
+    assert rt.play_hits == 1u32 && rt.pet.bond == 1u64
+    // Next pass: +0.75s another hit (top each full orbit? top again every period).
+    let _ = rt_tick(mut rt, now, 13.75, false)
+    assert rt_act(mut rt, ACT_PLAY, now)
+    assert rt.play_hits == 2u32 && rt.pet.bond == 2u64
+    let _ = rt_tick(mut rt, now, 16.75, false)
+    assert rt_act(mut rt, ACT_SWING, now)
+    assert rt.play_hits == 3u32 && !rt.play_active && rt.fx.play_win
+    assert rt.pet.joy == 3.0 && rt.pet.weight == 5u64 && rt.pet.plays == 1u64
+    assert rt.pet.bond == 3u64 // no double bond from the win
+    assert rt.fx.toast == "WHEE!"
+    // Out-of-play ACT_PLAY starts a fresh session, and timeout ends it without a win.
+    rt.t = 30.0
+    let _ = rt_tick(mut rt, now, 30.0, false)
+    let _ = rt_act(mut rt, ACT_PLAY, now)
+    assert rt.play_active
+    let _ = rt_tick(mut rt, now, 30.75, false)
+    let _ = rt_act(mut rt, ACT_SWING, now)
+    assert rt.play_hits == 1u32
+    let _ = rt_tick(mut rt, now, 30.0 + PLAY_ROUND_SECS + 0.1, false)
+    assert !rt.play_active && !rt.play_win && rt.fx.toast == "AWW..."
+    assert rt.pet.plays == 1u64 // no win credit on timeout
+}
+
+test "wash, sleep, death and new egg through the runtime" {
+    let now: i64 = 80_000i64
+    let p = pet_new(now, 2u64)
+    let rt = rt_new(move p)
+    rt.t = 2.0
+    let _ = rt_act(mut rt, ACT_POKE, now)
+    let _ = rt_act(mut rt, ACT_POKE, now)
+    let _ = rt_act(mut rt, ACT_POKE, now)
+    assert rt.pet.stage == STAGE_BABY
+    // clean with nothing to clean
+    assert !rt_act(mut rt, ACT_CLEAN, now)
+    assert rt.fx.toast == "ALL CLEAN" && rt.fx.clean_had == 0u8
+    // put a poop on the ledge and wash it
+    rt.pet.poops = 2u8
+    rt.t = 5.0
+    assert rt_act(mut rt, ACT_CLEAN, now)
+    assert rt.pet.poops == 0u8 && rt.fx.clean_had == 2u8 && rt.fx.toast == "SPARKLE!"
+    assert rt.pet.bond == 2u64 && rt.pet.cleans == 1u64
+    // sleeping: actions are refused with a grumble
+    rt.t = 7.0
+    let _ = rt_tick(mut rt, now, 7.0, true)
+    assert rt.sleeping && rt.sleeping_prev && rt.fx.toast == "ZZZ..."
+    assert !rt_act(mut rt, ACT_POKE, now)
+    assert rt.fx.toast == "MRMPH..." && rt.pet.bond == 2u64
+    assert !rt_act(mut rt, ACT_FEED, now) && rt.fx.toast == "ZZZ..."
+    let _ = rt_tick(mut rt, now, 8.0, false)
+    assert !rt.sleeping && rt.fx.toast == "GOOD MORNING"
+    // Dry out: force dead via a long starving advance.
+    rt.pet.hunger = 0.0
+    rt.pet.joy = 0.0
+    rt.pet.zero_since = now
+    let _ = rt_tick(mut rt, now + STARVE_DEATH + 5i64, 9.0, false)
+    assert rt.pet.dead && rt.fx.toast == "DRIED OUT"
+    // Any interaction starts a fresh egg of the next generation.
+    let _ = rt_act(mut rt, ACT_POKE, now + STARVE_DEATH + 10i64)
+    assert rt.pet.stage == STAGE_EGG && !rt.pet.dead && rt.pet.gen == 3u64
+    assert rt.fx.toast == "NEW EGG!" && rt.fx.poke_at == -100.0
+    // Gaze clamps to -1..1.
+    rt_set_gaze(mut rt, 5.0, -0.5, true)
+    assert rt.fx.gaze_x == 1.0 && rt.fx.gaze_y == -0.5 && rt.fx.gaze_live
+}
+
+test "evolution through rt_tick sets the morph anchors and names the adult form" {
+    let now: i64 = 90_000i64
+    let p = pet_new(now, 1u64)
+    let rt = rt_new(move p)
+    rt.t = 1.0
+    let _ = rt_act(mut rt, ACT_POKE, now)
+    let _ = rt_act(mut rt, ACT_POKE, now)
+    let _ = rt_act(mut rt, ACT_POKE, now)
+    // Reach BABY->CHILD gates directly: 120s age + 8 care.
+    rt.pet.care_stage = 8u64
+    let dirty = rt_tick(mut rt, now + 120i64, 5.0, false)
+    assert dirty && rt.pet.stage == STAGE_CHILD
+    assert rt.fx.evolve_at == 5.0 && rt.fx.evolve_from == STAGE_BABY && rt.fx.evolve_to == STAGE_CHILD
+    assert rt.fx.toast == "GREW UP!"
+    assert rt.fx.progress == 0.0
+    // Then TEEN, then ADULT (good care -> SANGUINE, 0 mistakes).
+    rt.pet.care_stage = 24u64
+    let t2 = now + 120i64 + 600i64
+    let _ = rt_tick(mut rt, t2, 6.0, false)
+    assert rt.pet.stage == STAGE_TEEN
+    rt.pet.care_stage = 48u64
+    let t3 = t2 + 1800i64
+    let _ = rt_tick(mut rt, t3, 7.0, false)
+    assert rt.pet.stage == STAGE_ADULT && rt.pet.form == FORM_SANGUINE
+    assert rt.fx.toast == "SANGUINE!" && rt.fx.evolve_to == STAGE_ADULT
+    assert rt.fx.progress > 0.99
+}

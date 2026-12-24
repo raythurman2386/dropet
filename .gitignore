@@ -1,0 +1,9 @@
+.blood/
+*.o
+/dropet
+/dropet-window
+/dropet-window-test
+/media/frames/
+/.cache/
+tools/__pycache__/
+/web/dropet_web.wasm

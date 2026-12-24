@@ -1,0 +1,15 @@
+/// `dropet_window`: the dropet pet in a small always-on-top native desktop window (or a
+/// borderless overlay). Shares the whole simulation and pixel renderer of the terminal `dropet`
+/// package and only adds the `pkg/ui` host + input mapping.
+Package {
+    name: "dropet_window"
+    version: "0.1.0"
+    src: "."
+    entry: "dropet_window.main"
+    caps: [.Fs, .Net, .Process, .Env, .Stdio, .Tty, .Clock, .Random, .Scheduler]
+    deps: [
+        Dep { name: "ui", allow_ffi: true }
+        Dep { name: "ui.tokens" }
+        Dep { name: "dropet", source: .Path { path: ".." }, caps: [.Fs, .Net, .Process, .Env, .Stdio, .Tty, .Clock, .Random, .Scheduler] }
+    ]
+}

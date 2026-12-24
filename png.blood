@@ -1,0 +1,123 @@
+/// Minimal PNG writer: 8-bit RGB, filter 0 scanlines, real zlib deflate via std.compress.
+/// Used for `--shot` stills, media, and the Kitty graphics protocol (f=100).
+namespace dropet
+
+fn push_u32_be(mut v: Vec<u8>, x: u32) {
+    v.push_byte(((x >> 24u32) & 255u32).to_u8())
+    v.push_byte(((x >> 16u32) & 255u32).to_u8())
+    v.push_byte(((x >> 8u32) & 255u32).to_u8())
+    v.push_byte((x & 255u32).to_u8())
+}
+
+fn push_chunk(mut out: Vec<u8>, kind: [u8; 4], data: [u8]) {
+    push_u32_be(mut out, data.len().to_u32())
+    let start = out.len()
+    out.push_bytes(kind)
+    out.push_bytes(data)
+    let crc = std.hash.crc32(out[start..out.len()])
+    push_u32_be(mut out, crc)
+}
+
+/// Encodes packed RGB rows (no filter bytes) as a PNG. `rgb.len()` must be w*h*3.
+pub fn png_encode_rgb(w: u32, h: u32, rgb: [u8], level: u8) -> Vec<u8> {
+    let out: Vec<u8> = Vec.with_capacity<u8>(rgb.len() + 128u64)
+    out.push_bytes(b"\x89PNG\r\n\x1a\n")
+    let ihdr: Vec<u8> = Vec.with_capacity<u8>(13u64)
+    push_u32_be(mut ihdr, w)
+    push_u32_be(mut ihdr, h)
+    ihdr.push_byte(8u8) // bit depth
+    ihdr.push_byte(2u8) // color type: truecolor RGB
+    ihdr.push_byte(0u8) // compression
+    ihdr.push_byte(0u8) // filter method
+    ihdr.push_byte(0u8) // no interlace
+    push_chunk(mut out, b"IHDR", ihdr.view_of())
+    // Filter byte 0 in front of each scanline.
+    let stride = w.to_u64() * 3u64
+    let raw: Vec<u8> = Vec.with_capacity<u8>(h.to_u64() * (stride + 1u64))
+    let y = 0u32
+    while y < h {
+        raw.push_byte(0u8)
+        let a = y.to_u64() * stride
+        raw.push_bytes(rgb[a..a + stride])
+        y += 1u32
+    }
+    let z = std.compress.deflate.deflate_zlib_level(raw.view_of(), level)
+    push_chunk(mut out, b"IDAT", z.view_of())
+    push_chunk(mut out, b"IEND", b"")
+    out
+}
+
+/// Packs a canvas as RGB bytes, upscaling with nearest-neighbor by integer `scale`.
+pub fn canvas_rgb(c: Canvas, scale: u64) -> Vec<u8> {
+    let s = if scale < 1u64 { 1u64 } else { scale }
+    let w = W * s
+    let h = H * s
+    let rgb = Vec.with_capacity<u8>(w * h * 3u64)
+    let y = 0u64
+    while y < h {
+        let sy = y / s
+        let x = 0u64
+        while x < w {
+            let sx = x / s
+            let col = c.px[sy * W + sx]
+            rgb.push_byte(((col >> 16u32) & 255u32).to_u8())
+            rgb.push_byte(((col >> 8u32) & 255u32).to_u8())
+            rgb.push_byte((col & 255u32).to_u8())
+            x += 1u64
+        }
+        y += 1u64
+    }
+    rgb
+}
+
+/// Encodes the canvas as a PNG at integer nearest-neighbor scale with a chosen deflate level.
+pub fn png_encode_canvas_level(c: Canvas, scale: u64, level: u8) -> Vec<u8> {
+    let s = if scale < 1u64 { 1u64 } else { scale }
+    let rgb = canvas_rgb(c, s)
+    png_encode_rgb((W * s).to_u32(), (H * s).to_u32(), rgb.view_of(), level)
+}
+
+/// Encodes the canvas as a PNG at integer nearest-neighbor scale (good compression for stills).
+pub fn png_encode_canvas(c: Canvas, scale: u64) -> Vec<u8> {
+    png_encode_canvas_level(c, scale, 6u8)
+}
+
+test "crc32 matches the PNG IEND reference" {
+    assert std.hash.crc32(b"IEND") == 0xae426082u32
+}
+
+test "png encoder emits signature, chunks and a decodable zlib stream" {
+    let rgb: Vec<u8> = Vec.with_capacity<u8>(2u64 * 2u64 * 3u64)
+    let i = 0u64
+    while i < 12u64 {
+        rgb.push_byte(0x40u8)
+        i += 1u64
+    }
+    let png = png_encode_rgb(2u32, 2u32, rgb.view_of(), 6u8)
+    assert png[0] == 0x89u8 && png[1] == 'P' && png[2] == 'N' && png[3] == 'G'
+    assert png.len() > 40u64
+    // IHDR length is 13, type IHDR.
+    assert png[8] == 0u8 && png[9] == 0u8 && png[10] == 0u8 && png[11] == 13u8
+    assert png[12] == 'I' && png[13] == 'H' && png[14] == 'D' && png[15] == 'R'
+    // Width 2, height 2, 8-bit, color type 2.
+    assert png[16] == 0u8 && png[19] == 2u8 && png[23] == 2u8 && png[24] == 8u8 && png[25] == 2u8
+    // Ends with IEND chunk.
+    let n = png.len()
+    assert png[n - 8u64] == 'I' && png[n - 7u64] == 'E' && png[n - 6u64] == 'N' && png[n - 5u64] == 'D'
+}
+
+test "canvas rgb scaling duplicates pixels" {
+    let c = can_new()
+    can_clear(mut c, 0x112233u32)
+    can_px(mut c, 0i64, 0i64, 0xaabbccu32)
+    let rgb = canvas_rgb(c, 2u64)
+    let row_bytes = W * 2u64 * 3u64
+    assert rgb.len() == (W * 2u64) * (H * 2u64) * 3u64
+    // Top-left logical pixel becomes a 2x2 block.
+    assert rgb[0] == 0xaau8 && rgb[1] == 0xbbu8 && rgb[2] == 0xccu8
+    assert rgb[3] == 0xaau8 && rgb[5] == 0xccu8
+    assert rgb[row_bytes] == 0xaau8
+    assert rgb[row_bytes + 1u64] == 0xbbu8
+    // Pixel (2,0) is logical (1,0), cleared color.
+    assert rgb[6u64] == 0x11u8 && rgb[7u64] == 0x22u8 && rgb[8u64] == 0x33u8
+}

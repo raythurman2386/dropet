@@ -1,0 +1,211 @@
+/// A hand-drawn 3x5 pixel font (with 1px tracking, 4px advance) for HUD and ticker text.
+namespace dropet
+
+pub const FONT_H: u64 = 5u64
+pub const FONT_ADV: u64 = 4u64
+
+/// 15 bits: five rows of three bits, top row first, MSB = left.
+pub fn font_glyph(ch: u8) -> u16 {
+    let c = if ch >= 'a' && ch <= 'z' { ch - 32u8 } else { ch }
+    match c {
+        'A' => 0b010_101_111_101_101
+        'B' => 0b110_101_110_101_110
+        'C' => 0b011_100_100_100_011
+        'D' => 0b110_101_101_101_110
+        'E' => 0b111_100_110_100_111
+        'F' => 0b111_100_110_100_100
+        'G' => 0b011_100_101_101_011
+        'H' => 0b101_101_111_101_101
+        'I' => 0b111_010_010_010_111
+        'J' => 0b001_001_001_101_010
+        'K' => 0b101_101_110_101_101
+        'L' => 0b100_100_100_100_111
+        'M' => 0b101_111_111_101_101
+        'N' => 0b110_101_101_101_101
+        'O' => 0b010_101_101_101_010
+        'P' => 0b110_101_110_100_100
+        'Q' => 0b010_101_101_111_011
+        'R' => 0b110_101_110_101_101
+        'S' => 0b011_100_010_001_110
+        'T' => 0b111_010_010_010_010
+        'U' => 0b101_101_101_101_111
+        'V' => 0b101_101_101_101_010
+        'W' => 0b101_101_111_111_101
+        'X' => 0b101_101_010_101_101
+        'Y' => 0b101_101_010_010_010
+        'Z' => 0b111_001_010_100_111
+        '0' => 0b111_101_101_101_111
+        '1' => 0b010_110_010_010_111
+        '2' => 0b111_001_111_100_111
+        '3' => 0b111_001_011_001_111
+        '4' => 0b101_101_111_001_001
+        '5' => 0b111_100_111_001_111
+        '6' => 0b111_100_111_101_111
+        '7' => 0b111_001_001_001_001
+        '8' => 0b111_101_111_101_111
+        '9' => 0b111_101_111_001_111
+        '!' => 0b010_010_010_000_010
+        '.' => 0b000_000_000_000_010
+        ',' => 0b000_000_000_010_100
+        '-' => 0b000_000_111_000_000
+        '_' => 0b000_000_000_000_111
+        ':' => 0b000_010_000_010_000
+        '/' => 0b001_001_010_100_100
+        '\\' => 0b100_100_010_001_001
+        '%' => 0b101_001_010_100_101
+        '(' => 0b010_100_100_100_010
+        ')' => 0b010_001_001_001_010
+        '+' => 0b000_010_111_010_000
+        '=' => 0b000_111_000_111_000
+        '?' => 0b111_001_011_000_010
+        '*' => 0b000_101_010_101_000
+        '<' => 0b001_010_100_010_001
+        '>' => 0b100_010_001_010_100
+        '\'' => 0b010_010_000_000_000
+        '"' => 0b101_101_000_000_000
+        '[' => 0b110_100_100_100_110
+        ']' => 0b011_001_001_001_011
+        '|' => 0b010_010_010_010_010
+        '`' => 0b010_101_010_000_000
+        '~' => 0b000_010_101_010_000
+        '#' => 0b101_111_101_111_101
+        _ => 0u16
+    }
+}
+
+/// Draws one glyph with its top-left at (x, y) scaled by `s` pixels per font pixel.
+pub fn font_char(mut c: Canvas, x: i64, y: i64, s: i64, ch: u8, col: u32) {
+    let g = font_glyph(ch)
+    if g == 0u16 { return }
+    let row = 0i64
+    while row < 5i64 {
+        let rowbits = (g >> (12u16 - (row * 3i64).to_u16())) & 7u16
+        let col_i = 0i64
+        while col_i < 3i64 {
+            let bit = (rowbits >> (2i64 - col_i).to_u16()) & 1u16
+            if bit == 1u16 {
+                let yy = 0i64
+                while yy < s {
+                    let xx = 0i64
+                    while xx < s {
+                        can_px(mut c, x + col_i * s + xx, y + row * s + yy, col)
+                        xx += 1i64
+                    }
+                    yy += 1i64
+                }
+            }
+            col_i += 1i64
+        }
+        row += 1i64
+    }
+}
+
+pub fn font_width(text: str, s: i64) -> i64 {
+    let n = text.len().to_i64()
+    if n <= 0i64 { 0i64 } else { (n * 4i64 - 1i64) * s }
+}
+
+pub fn font_draw(mut c: Canvas, x: i64, y: i64, s: i64, text: str, col: u32) {
+    let i = 0u64
+    let cx = x
+    while i < text.len() {
+        let b = std.text.byte(text, i)
+        if b == ' ' {
+            // nothing to draw
+        } else {
+            font_char(mut c, cx, y, s, b, col)
+        }
+        cx += 4i64 * s
+        i += 1u64
+    }
+}
+
+/// Text with a one-pixel drop shadow (for overlays on the scene).
+pub fn font_draw_shadow(mut c: Canvas, x: i64, y: i64, s: i64, text: str, col: u32, shadow: u32) {
+    font_draw(mut c, x + s, y + s, s, text, shadow)
+    font_draw(mut c, x, y, s, text, col)
+}
+
+/// Draws only the first `start` characters clipped away, for scrolled text.
+pub fn font_draw_from(mut c: Canvas, x: i64, y: i64, s: i64, text: str, skip: u64, col: u32) {
+    let i = skip
+    let cx = x
+    while i < text.len() {
+        let b = std.text.byte(text, i)
+        font_char(mut c, cx, y, s, b, col)
+        cx += 4i64 * s
+        i += 1u64
+    }
+}
+
+/// Returns the longest prefix of `text` that fits in `max_px` at scale `s`.
+pub fn font_clip(text: str, max_px: i64, s: i64) -> str {
+    if font_width(text, s) <= max_px { return text.clone() }
+    let chars = (max_px + s) / (4i64 * s)
+    if chars <= 0i64 { return "".clone() }
+    let n = chars.to_u64()
+    if n >= text.len() { return text.clone() }
+    // Back off to a UTF-8 boundary; all HUD text is ASCII, but be safe.
+    let k = n
+    while k > 0u64 && !text.is_char_boundary(k) { k -= 1u64 }
+    text[0u64..k].clone()
+}
+
+test "font glyphs and widths" {
+    assert font_glyph('A') == 0b010_101_111_101_101
+    assert font_glyph('a') == font_glyph('A')
+    assert font_glyph(' ') == 0u16
+    assert font_width("AB", 1) == 7i64
+    assert font_width("AB", 2) == 14i64
+    assert font_width("", 1) == 0i64
+    assert font_clip("HELLO WORLD", 20i64, 1) == "HELLO"
+    let c = can_new()
+    can_clear(mut c, 0u32)
+    font_draw(mut c, 0i64, 0i64, 1, "1", 0xffffffu32)
+    // "1" is 010/110/010/010/111: pixel (1,0) lit, (0,0) dark, bottom row all lit.
+    assert can_get(c, 1i64, 0i64) == 0xffffffu32
+    assert can_get(c, 0i64, 0i64) == 0u32
+    assert can_get(c, 0i64, 4i64) == 0xffffffu32
+    assert can_get(c, 2i64, 4i64) == 0xffffffu32
+    // Second character starts at x = 4.
+    font_draw(mut c, 4i64, 0i64, 1, "I", 0xffffffu32)
+    assert can_get(c, 5i64, 1i64) == 0xffffffu32
+}
+
+/// Draws text clipped horizontally to [xmin, xmax] (used by the alert ticker).
+pub fn font_draw_clipped(mut c: Canvas, x: i64, y: i64, s: i64, text: str, xmin: i64, xmax: i64, col: u32) {
+    let i = 0u64
+    let cx = x
+    while i < text.len() {
+        let b = std.text.byte(text, i)
+        let g = font_glyph(b)
+        if g != 0u16 {
+            let row = 0i64
+            while row < 5i64 {
+                let rowbits = (g >> (12u16 - (row * 3i64).to_u16())) & 7u16
+                let col_i = 0i64
+                while col_i < 3i64 {
+                    let bit = (rowbits >> (2i64 - col_i).to_u16()) & 1u16
+                    if bit == 1u16 {
+                        let yy = 0i64
+                        while yy < s {
+                            let xx = 0i64
+                            while xx < s {
+                                let px = cx + col_i * s + xx
+                                if px >= xmin && px <= xmax {
+                                    can_px(mut c, px, y + row * s + yy, col)
+                                }
+                                xx += 1i64
+                            }
+                            yy += 1i64
+                        }
+                    }
+                    col_i += 1i64
+                }
+                row += 1i64
+            }
+        }
+        cx += 4i64 * s
+        i += 1u64
+    }
+}

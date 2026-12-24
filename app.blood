@@ -1,0 +1,909 @@
+/// dropet CLI + terminal widget: config/flag parsing, save-file handling, `--shot`,
+/// `--status`, `--reset`, `--doctor`, and the raw-mode terminal loop (Kitty graphics or
+/// truecolor half-blocks, keyboard controls).
+namespace dropet
+
+pub const USAGE: str = "dropet ${VERSION} - a tiny blood-drop desktop pet that grows as you care for it
+
+USAGE:
+  dropet [OPTIONS]
+
+PET:
+  f / 1          feed a blood-cell morsel (refused when the belly reads 4 hearts)
+  p / 2          play the orb game: press SPACE (or p / click) while the orb glows in
+                 the upper arc; 3 hits win a joy heart and some bond
+  SPACE / 3 / x  poke: bond + a bounce (3 quick pokes annoy it; poking hatches the egg)
+  c / 4          wash the ledge (cleans poop)
+  n              start a new egg when the drop has dried out
+  q / Esc / ^C   quit
+
+OPTIONS:
+  --demo         scripted 48 s showcase loop (egg -> baby -> child -> teen -> adults -> sleep)
+  --at SECS      with --demo or --shot: timeline position (for a still or a pinned state)
+  --shot PATH    render one frame to a PNG and exit (with --demo: the showcase; else live pet)
+  --scale N      PNG / composition scale for --shot (default 4)
+  --status       print the pet's current state and evolution progress, then exit
+  --reset        start a fresh egg (bumps the generation) and save it
+  --save PATH    use this save file instead of ~/.local/share/dropet/pet.save (or $$XDG_DATA_HOME)
+                 (or DROPET_SAVE)
+  --sleep        force the drop to be asleep (for screenshots at the wrong time of day)
+  --awake        force the drop to stay awake (ignore the 23:00-06:59 sleep schedule)
+  --borderless   window mode only: borderless override-redirect overlay at the top-left
+                 (mouse only: double-click the top-right HUD corner to quit)
+  --mode MODE    auto | kitty | halfblock (default auto: active Kitty probe or half-blocks)
+  --fps N        10..30 (default 20)
+  --doctor       print terminal/pet diagnostics and exit
+  --version      print version and exit
+  --help, -h     print this help and exit
+
+HOW IT GROWS:
+  Egg -> Baby -> Child -> Teen -> Adult. Every stage needs both real elapsed time AND care
+  (feeding +2, poking +1, washing +1 per poop, play +1 per orb hit). A session reaches Child
+  in ~2 minutes and an adult form in ~30-40 minutes; the pet keeps aging in real time while
+  the app is closed. Adult form follows lifetime care quality: 0-1 care mistakes -> SANGUINE
+  (crowned Blood drop), 2-4 -> CLOT (chubby blob), 5+ -> CURDLE (jaggy glitch drop).
+  Hunger drains 1 heart / 30 min and joy 1 heart / 40 min while awake (1/4 speed asleep
+  23:00-06:59). A meter empty for 8 min is a care mistake. Both empty for 12 h and the drop
+  dries out; any interaction then starts a new egg one generation on."
+
+fn write_out_ok(bytes: [u8]) -> bool needs { std.sys.Stdio } {
+    let r: Result<(), std.sys.IoError> = try std.sys.Stdio.write_out(bytes)
+    r.is_ok()
+}
+
+// ---------------------------------------------------------------------------
+// config
+// ---------------------------------------------------------------------------
+
+pub struct AppConfig {
+    pub mode: str = "auto"
+    pub fps: u64 = 20u64
+    pub demo: bool = false
+    pub has_at: bool = false
+    pub at: f64 = 0.0
+    pub shot: str = ""
+    pub shot_scale: u64 = 4u64
+    pub reset: bool = false
+    pub status: bool = false
+    pub doctor: bool = false
+    pub help: bool = false
+    pub version: bool = false
+    pub sleep: bool = false
+    pub awake: bool = false
+    pub borderless: bool = false
+    pub save_arg: str = ""
+    pub parse_error: str = ""
+}
+
+fn default_save_path() -> str needs { std.sys.Env } {
+    let env_save = std.sys.Env.var("DROPET_SAVE") ?? ""
+    if env_save.len() > 0u64 { return env_save }
+    let xdg = std.sys.Env.var("XDG_DATA_HOME") ?? ""
+    let base = if xdg.len() > 0u64 {
+        "${xdg}/dropet"
+    } else {
+        let home = std.sys.Env.var("HOME") ?? "/tmp"
+        "${home}/.local/share/dropet"
+    }
+    "${base}/pet.save"
+}
+
+fn parse_u64_or(s: str, fallback: u64) -> u64 {
+    std.text.parse_u64(s.trim()) ?? fallback
+}
+
+fn parse_f64_or(s: str, fallback: f64) -> f64 {
+    std.num.parse_f64(s.trim()) ?? fallback
+}
+
+fn find_char(s: str, ch: u8) -> Option<u64> {
+    let i = 0u64
+    while i < s.len() {
+        if std.text.byte(s, i) == ch { return .Some(i) }
+        i += 1u64
+    }
+    .None
+}
+
+/// Parses CLI flags. `--flag=value` and `--flag value` are both accepted.
+pub fn app_load_config(args: Vec<str>) -> AppConfig needs { std.sys.Env } {
+    let cfg = AppConfig {}
+    let i = 0u64
+    let n = args.len()
+    while i < n {
+        let raw = args[i]
+        let key = raw
+        let inline_val = ""
+        let has_inline = false
+        let eqo = find_char(raw, 61u8)
+        if eqo is .Some(p) {
+            if p > 0u64 && raw[0u64..2u64] == "--" {
+                key = raw[0u64..p]
+                inline_val = raw[p + 1u64..raw.len()]
+                has_inline = true
+            }
+        }
+        // flags without values
+        if key == "--help" || key == "-h" { cfg.help = true; i += 1u64; continue }
+        if key == "--version" { cfg.version = true; i += 1u64; continue }
+        if key == "--demo" { cfg.demo = true; i += 1u64; continue }
+        if key == "--reset" { cfg.reset = true; i += 1u64; continue }
+        if key == "--status" { cfg.status = true; i += 1u64; continue }
+        if key == "--doctor" { cfg.doctor = true; i += 1u64; continue }
+        if key == "--sleep" { cfg.sleep = true; i += 1u64; continue }
+        if key == "--awake" { cfg.awake = true; i += 1u64; continue }
+        if key == "--borderless" { cfg.borderless = true; i += 1u64; continue }
+        // flags with values
+        let needs_val = key == "--mode" || key == "--fps" || key == "--at" || key == "--shot" || key == "--scale" || key == "--save"
+        if needs_val {
+            let val = inline_val
+            if !has_inline {
+                if i + 1u64 >= n {
+                    if cfg.parse_error.len() == 0u64 { cfg.parse_error = "missing value for ${key}" }
+                    i += 1u64
+                    continue
+                }
+                val = args[i + 1u64]
+                i += 1u64
+            }
+            if key == "--mode" {
+                let m = std.text.lower(val.trim())
+                if m == "auto" || m == "kitty" || m == "halfblock" { cfg.mode = m } else if cfg.parse_error.len() == 0u64 { cfg.parse_error = "mode must be auto, kitty or halfblock (got '${val}')" }
+            } else if key == "--fps" {
+                let v = parse_u64_or(val, 999u64)
+                if v < 10u64 || v > 30u64 {
+                    if cfg.parse_error.len() == 0u64 { cfg.parse_error = "fps must be between 10 and 30 (got '${val}')" }
+                } else { cfg.fps = v }
+            } else if key == "--at" {
+                let v = parse_f64_or(val, -999.0)
+                if v < 0.0 || v > 100000.0 {
+                    if cfg.parse_error.len() == 0u64 { cfg.parse_error = "at needs a non-negative number of seconds (got '${val}')" }
+                } else { cfg.at = v; cfg.has_at = true }
+            } else if key == "--shot" {
+                if val.len() == 0u64 { if cfg.parse_error.len() == 0u64 { cfg.parse_error = "--shot needs a file path" } } else { cfg.shot = val.clone() }
+            } else if key == "--scale" {
+                let v = parse_u64_or(val, 999u64)
+                if v < 1u64 || v > 12u64 {
+                    if cfg.parse_error.len() == 0u64 { cfg.parse_error = "scale must be between 1 and 12 (got '${val}')" }
+                } else { cfg.shot_scale = v }
+            } else if key == "--save" {
+                if val.len() == 0u64 { if cfg.parse_error.len() == 0u64 { cfg.parse_error = "--save needs a path" } } else { cfg.save_arg = val.clone() }
+            }
+            i += 1u64
+            continue
+        }
+        if cfg.parse_error.len() == 0u64 { cfg.parse_error = "unknown option '${raw}'" }
+        i += 1u64
+    }
+    if cfg.sleep && cfg.awake && cfg.parse_error.len() == 0u64 {
+        cfg.parse_error = "--sleep and --awake cannot be combined"
+    }
+    cfg
+}
+
+pub fn save_path_for(cfg: AppConfig) -> str needs { std.sys.Env } {
+    if cfg.save_arg.len() > 0u64 { cfg.save_arg.clone() } else { default_save_path() }
+}
+
+// ---------------------------------------------------------------------------
+// time + save file
+// ---------------------------------------------------------------------------
+
+fn now_unix() -> i64 needs { std.sys.Clock } {
+    std.time.wall_ns() / 1_000_000_000i64
+}
+
+fn now_mono() -> u64 needs { std.sys.Clock } {
+    std.sys.Clock.now()
+}
+
+pub fn pet_load_file(path: str) -> Option<PetState> needs { std.sys.Fs } {
+    let ex: Result<bool, std.sys.IoError> = try std.sys.Fs.exists(path)
+    let exists = match ex { .Ok(b) => b, .Err(_) => false }
+    if !exists { return .None }
+    let res: Option<str> = try std.sys.Fs.read_text(path)
+    let content = match res { .Some(t) => t, .None => return .None }
+    pet_parse(content)
+}
+
+pub fn pet_save_file(path: str, p: PetState) -> bool needs { std.sys.Fs } {
+    let dir = std.path.parent(path) ?? "."
+    let _ = try { std.sys.Fs.make_dir_all(dir)? } catch { std.sys.IoError { .. } => () }
+    let ok: bool = try {
+        std.sys.Fs.write_atomic(path, std.bytes.of_str(pet_serialize(p)))?
+        true
+    } catch { std.sys.IoError { .. } => false }
+    ok
+}
+
+/// Loads the saved pet (or makes a fresh egg) and applies offline ageing/drain/hatching.
+/// Returns (pet, existed, hatched_offline).
+pub fn load_pet_live(cfg: AppConfig, path: str, now: i64) -> (PetState, bool) needs { std.sys.Fs } {
+    let existed = pet_load_file(path)
+    let had = existed is .Some
+    if cfg.reset {
+        let fresh = if had {
+            let old = match existed { .Some(v) => v, .None => pet_new(now, 1u64) }
+            pet_new_egg(now, old)
+        } else {
+            pet_new(now, 1u64)
+        }
+        let _ = pet_save_file(path, fresh)
+        return (fresh, true)
+    }
+    let p = match existed { .Some(v) => v, .None => pet_new(now, 1u64) }
+    if had {
+        // Offline catch-up uses the 24h average sleep-drain factor.
+        let adv = pet_advance(mut p, now, SLEEP_AVG_FACTOR)
+        let _ = adv
+    } else {
+        let _ = pet_save_file(path, p)
+    }
+    (p, had)
+}
+
+// ---------------------------------------------------------------------------
+// --status
+// ---------------------------------------------------------------------------
+
+fn fmt_age(secs: i64) -> str {
+    let s = if secs < 0i64 { 0i64 } else { secs }
+    let d = s / 86400i64
+    let h = (s % 86400i64) / 3600i64
+    let m = (s % 3600i64) / 60i64
+    let ss = s % 60i64
+    if d > 0i64 { "${d}d ${h}h ${m}m" }
+    else if h > 0i64 { "${h}h ${m}m ${ss}s" }
+    else { "${m}m ${ss}s" }
+}
+
+pub fn app_status(cfg: AppConfig, now: i64) -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Clock } {
+    let path = save_path_for(cfg)
+    let (p, had) = load_pet_live(cfg, path, now)
+    if !had {
+        std.sys.Stdio.write_out("no save at ${path} - started a new egg\n") ?? ()
+    }
+    let sleep = sleeping_at(p, now, cfg.sleep, cfg.awake)
+    let stage_word = pet_label(p)
+    let bond_s = "${p.bond}"
+    let care_s = "${p.care_stage}"
+    let need_c = care_needed(p.stage)
+    let prog_pct = (stage_progress(p, now) * 100.0).round().to_i64()
+    let state_word = if p.dead { "dried out" } else if sleep { "asleep" } else { "awake" }
+    std.sys.Stdio.write_out("dropet ${VERSION}  generation ${p.gen}  ${stage_word}  (${state_word})\n") ?? ()
+    std.sys.Stdio.write_out("  hunger ${hearts_shown(p.hunger)}/4  joy ${hearts_shown(p.joy)}/4  weight ${p.weight}  poops ${p.poops}\n") ?? ()
+    std.sys.Stdio.write_out("  bond ${bond_s}  care this stage ${care_s}/${need_c}  care mistakes ${p.mistakes}  progress ${prog_pct}%\n") ?? ()
+    std.sys.Stdio.write_out("  age ${fmt_age(now - p.born_at)}  pokes ${p.pokes}  feeds ${p.feeds}  plays ${p.plays}  washes ${p.cleans}\n") ?? ()
+    if p.dead {
+        std.sys.Stdio.write_out("  state: DRIED OUT - run with --reset or interact to start a new egg\n") ?? ()
+    } else if p.stage == STAGE_EGG {
+        std.sys.Stdio.write_out("  next: poke the egg 3x or wait ${HATCH_AGE}s to hatch\n") ?? ()
+    } else if p.stage == STAGE_ADULT {
+        std.sys.Stdio.write_out("  adult form: ${form_name(p.form)} (lifetime care mistakes ${p.mistakes})\n") ?? ()
+    } else {
+        let age_left = age_needed(p.stage) - (now - p.stage_at)
+        let care_left = if p.care_stage >= care_needed(p.stage) { 0u64 } else { care_needed(p.stage) - p.care_stage }
+        std.sys.Stdio.write_out("  next stage needs: age ${fmt_age(if age_left > 0i64 { age_left } else { 0i64 })} more, care ${care_left} more\n") ?? ()
+    }
+    std.sys.Stdio.write_out("  save: ${path}\n") ?? ()
+    0u8
+}
+
+// ---------------------------------------------------------------------------
+// --shot
+// ---------------------------------------------------------------------------
+
+pub fn app_shot(cfg: AppConfig, now: i64) -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Clock } {
+    let c = can_new()
+    if cfg.demo {
+        let at = if cfg.has_at { cfg.at } else { 0.0 }
+        let (p, fx, sleeping) = demo_view(at)
+        render_frame(mut c, p, fx, sleeping)
+    } else {
+        let path = save_path_for(cfg)
+        let (p, had) = load_pet_live(cfg, path, now)
+        let _ = had
+        let sleep = sleeping_at(p, now, cfg.sleep, cfg.awake)
+        let rt = rt_new(move p)
+        let at0 = if cfg.has_at { cfg.at } else { 0.0 }
+        rt.t = at0
+        let _ = rt_tick(mut rt, now, at0, sleep)
+        render_frame(mut c, rt.pet, rt.fx, sleep)
+    }
+    let png = png_encode_canvas(c, cfg.shot_scale)
+    let r: Result<(), std.sys.IoError> = try std.sys.Fs.write(cfg.shot, png)
+    match r {
+        .Ok(_) => 0u8,
+        .Err(e) => {
+            std.sys.Stdio.eprintln("dropet: cannot write ${cfg.shot}: ${e.kind.message()}")
+            1u8
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// terminal helpers (raw mode, layout, Kitty probe, key decoding)
+// ---------------------------------------------------------------------------
+
+struct TtyInfo {
+    cols: u64 = 80u64
+    rows: u64 = 24u64
+    xpix: u64 = 0u64
+    ypix: u64 = 0u64
+    is_tty: bool = false
+}
+
+fn query_tty_size() -> TtyInfo needs { std.sys.Tty } {
+    let fd = std.os.from_raw(1)
+    let r: Result<std.sys.Winsize, std.sys.IoError> = try std.sys.Tty.winsize(fd)
+    let _ = std.os.into_raw(move fd)
+    match r {
+        .Ok(w) => TtyInfo {
+            cols: if w.cols > 0u16 { w.cols.to_u64() } else { 80u64 }
+            rows: if w.rows > 0u16 { w.rows.to_u64() } else { 24u64 }
+            xpix: w.x_pixels.to_u64()
+            ypix: w.y_pixels.to_u64()
+            is_tty: w.cols > 0u16 && w.rows > 0u16
+        },
+        .Err(_) => TtyInfo {},
+    }
+}
+
+fn tty_enter_raw() -> Option<std.sys.TtyMode> needs { std.sys.Tty } {
+    let fd = std.os.from_raw(0)
+    let r: Result<std.sys.TtyMode, std.sys.IoError> = try std.sys.Tty.raw_mode(fd)
+    let _ = std.os.into_raw(move fd)
+    match r {
+        .Ok(m) => .Some(m),
+        .Err(_) => .None,
+    }
+}
+
+fn tty_leave_raw(mode: std.sys.TtyMode) needs { std.sys.Tty } {
+    let fd = std.os.from_raw(0)
+    let r: Result<(), std.sys.IoError> = try std.sys.Tty.restore(fd, mode)
+    let _ = r.is_ok()
+    let _ = std.os.into_raw(move fd)
+}
+
+fn poll_register_raw(mut poll: std.sys.Poller, raw: i32, token: u64) -> bool needs { std.sys.Poll } {
+    let tmp = std.os.from_raw(raw)
+    let r: Result<(), std.sys.IoError> = try std.sys.Poll.register_fd(mut poll, tmp.borrow(), std.sys.Token { raw: token }, std.sys.Interest.of(.Readable))
+    let _ = std.os.into_raw(move tmp)
+    r.is_ok()
+}
+
+struct Layout {
+    kitty: bool = false
+    k_scale: u64 = 1u64
+    k_cols: u64 = 24u64
+    k_rows: u64 = 12u64
+    k_row0: u64 = 1u64
+    k_col0: u64 = 1u64
+    cols: u64 = 80u64
+    rows: u64 = 24u64
+}
+
+fn compute_layout(kitty: bool, info: TtyInfo) -> Layout {
+    let l = Layout { kitty, cols: info.cols, rows: info.rows }
+    if kitty {
+        let cw: f64 = if info.xpix > 0u64 && info.cols > 0u64 { info.xpix.to_f64() / info.cols.to_f64() } else { 8.0 }
+        let ch: f64 = if info.ypix > 0u64 && info.rows > 0u64 { info.ypix.to_f64() / info.rows.to_f64() } else { 16.0 }
+        let avail_w = info.cols.to_f64() * cw
+        let avail_h = info.rows.to_f64() * ch
+        // Keep the pet compact: cap at 6x (720x480 px) so a Kitty window isn't poster-sized.
+        let s: u64 = 1u64
+        let best: u64 = 1u64
+        while s <= 6u64 {
+            if W.to_f64() * s.to_f64() <= avail_w + 0.5 && H.to_f64() * s.to_f64() <= avail_h + 0.5 { best = s }
+            s += 1u64
+        }
+        let img_w = W * best
+        let img_h = H * best
+        let k_cols = if cw >= 1.0 { ((img_w.to_f64() / cw) + 0.5).to_u64() } else { 0u64 }
+        let k_rows = if ch >= 1.0 { ((img_h.to_f64() / ch) + 0.5).to_u64() } else { 0u64 }
+        let cols_c = if k_cols < 1u64 { 1u64 } else if k_cols > info.cols { info.cols } else { k_cols }
+        let rows_r = if k_rows < 1u64 { 1u64 } else if k_rows > info.rows { info.rows } else { k_rows }
+        l.k_scale = best
+        l.k_cols = cols_c
+        l.k_rows = rows_r
+        l.k_col0 = if info.cols > cols_c { (info.cols - cols_c) / 2u64 + 1u64 } else { 1u64 }
+        l.k_row0 = if info.rows > rows_r { (info.rows - rows_r) / 2u64 + 1u64 } else { 1u64 }
+    }
+    l
+}
+
+/// Active Kitty graphics probe (only trust an actual reply; env hints leak through tmux/ssh).
+fn detect_kitty(mut poll: std.sys.Poller, mut events: Vec<std.sys.PollEvent>, mut in_buf: std.bytes.Bytes, mode: str) -> bool needs { std.sys.Stdio, std.sys.Poll, std.sys.Clock } {
+    if mode == "kitty" { return true }
+    if mode == "halfblock" { return false }
+    let _ = write_out_ok(kitty_probe())
+    let deadline = now_mono() + 350_000_000u64
+    let got = false
+    in_buf.clear()
+    while now_mono() < deadline && !got {
+        events.clear()
+        let remain = deadline - now_mono()
+        let r: Result<u64, std.sys.IoError> = try std.sys.Poll.wait(mut poll, mut events, Option.Some(remain))
+        let n = match r { .Ok(v) => v, .Err(_) => 0u64 }
+        if n == 0u64 { break }
+        let rr: Result<u64, std.sys.IoError> = try std.sys.Stdio.read_in(mut in_buf)
+        match rr {
+            .Ok(k) => {
+                if k == 0u64 { break }
+                if kitty_reply_ok(in_buf.view_of()) { got = true }
+            }
+            .Err(_) => break,
+        }
+    }
+    in_buf.clear()
+    got
+}
+
+struct Keys {
+    pub quit: bool = false
+    pub feed: bool = false
+    pub play: bool = false
+    pub poke: bool = false
+    pub clean: bool = false
+    pub new_egg: bool = false
+}
+
+fn scan_keys(bytes: [u8], mut out: Keys) {
+    let i = 0u64
+    let n = bytes.len()
+    while i < n {
+        let b = bytes[i]
+        if b == 27u8 {
+            if n == 1u64 {
+                out.quit = true
+                i += 1u64
+                continue
+            }
+            let nx = bytes[i + 1u64]
+            if nx == 95u8 {
+                // APC (Kitty graphics reply): skip to ST or BEL.
+                i += 2u64
+                while i < n {
+                    if bytes[i] == 27u8 { i += 2u64; break }
+                    if bytes[i] == 7u8 { i += 1u64; break }
+                    i += 1u64
+                }
+                continue
+            }
+            if nx == 91u8 || nx == 79u8 {
+                // CSI / SS3: skip through the final byte.
+                i += 2u64
+                while i < n {
+                    let cc = bytes[i]
+                    i += 1u64
+                    if cc >= 64u8 && cc <= 126u8 { break }
+                }
+                continue
+            }
+            i += 1u64
+            continue
+        }
+        if b == 113u8 || b == 81u8 || b == 3u8 { out.quit = true }
+        else if b == 102u8 || b == 70u8 || b == 49u8 { out.feed = true }
+        else if b == 112u8 || b == 80u8 || b == 50u8 { out.play = true }
+        else if b == 32u8 || b == 120u8 || b == 88u8 || b == 51u8 { out.poke = true }
+        else if b == 99u8 || b == 67u8 || b == 52u8 || b == 119u8 || b == 87u8 { out.clean = true }
+        else if b == 110u8 || b == 78u8 { out.new_egg = true }
+        i += 1u64
+    }
+}
+
+fn present_frame(layout: Layout, mut half: HalfScreen, c: Canvas) -> bool needs { std.sys.Stdio } {
+    if layout.kitty {
+        let bytes = kitty_frame(c, layout.k_scale, layout.k_cols, layout.k_rows, layout.k_row0, layout.k_col0)
+        write_out_ok(bytes.view_of())
+    } else {
+        let g = term_grid(c, layout.cols, layout.rows)
+        let bytes = halfblock_render(mut half, move g)
+        if bytes.len() == 0u64 { return true }
+        write_out_ok(bytes.view_of())
+    }
+}
+
+// ---------------------------------------------------------------------------
+// the real-time terminal loop
+// ---------------------------------------------------------------------------
+
+fn app_run_ui(cfg: AppConfig) -> u8 needs { std.sys.Host, std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Tty, std.sys.Signals, std.sys.Poll, std.sys.Process, std.sys.Clock } {
+    let info = query_tty_size()
+    if !info.is_tty {
+        std.sys.Stdio.eprintln("dropet: stdout is not a terminal; run it in a terminal or use --shot PATH / --status")
+        return 1u8
+    }
+    let raw_res = tty_enter_raw()
+    let raw_mode: std.sys.TtyMode = match raw_res {
+        .Some(m) => m,
+        .None => {
+            std.sys.Stdio.eprintln("dropet: cannot switch the terminal to raw mode")
+            return 1u8
+        }
+    }
+    let poll_res: Result<std.sys.Poller, std.sys.IoError> = try std.sys.Poll.open()
+    let poll_v = match poll_res {
+        .Ok(p) => p,
+        .Err(_) => {
+            tty_leave_raw(raw_mode)
+            std.sys.Stdio.eprintln("dropet: cannot create the poller")
+            return 1u8
+        }
+    }
+    let poll: std.sys.Poller = poll_v
+    if !poll_register_raw(mut poll, 0i32, 1u64) {
+        std.sys.Poll.close(mut poll) ?? ()
+        tty_leave_raw(raw_mode)
+        std.sys.Stdio.eprintln("dropet: cannot watch stdin")
+        return 1u8
+    }
+    let sig_res: Result<std.sys.SignalWatcher, std.sys.IoError> = try std.sys.Signals.open([std.sys.Signal.Int, std.sys.Signal.Term, std.sys.Signal.Hup])
+    let watch: std.sys.SignalWatcher = match sig_res {
+        .Ok(w) => w,
+        .Err(_) => {
+            std.sys.Poll.close(mut poll) ?? ()
+            tty_leave_raw(raw_mode)
+            std.sys.Stdio.eprintln("dropet: cannot watch signals")
+            return 1u8
+        }
+    }
+    match std.sys.Signals.poll_fd(watch) {
+        .Some(b) => {
+            let r: Result<(), std.sys.IoError> = try std.sys.Poll.register_fd(mut poll, b, std.sys.Token { raw: 2u64 }, std.sys.Interest.of(.Readable))
+            let _ = r.is_ok()
+        }
+        .None => {}
+    }
+    let events: Vec<std.sys.PollEvent> = Vec.with_capacity<std.sys.PollEvent>(8u64)
+    let in_buf = std.bytes.Bytes.with_capacity(64u64)
+    let kitty = detect_kitty(mut poll, mut events, mut in_buf, cfg.mode)
+    let layout = compute_layout(kitty, info)
+    let last_xpix = info.xpix
+    let last_ypix = info.ypix
+    let _ = write_out_ok(term_enter(true))
+
+    // ---- live pet state (demo mode never touches it)
+    let save_path = save_path_for(cfg)
+    let now0 = now_unix()
+    let (pet0, had0) = load_pet_live(cfg, save_path, now0)
+    let _ = had0
+    let rt = rt_new(move pet0)
+    let sleeping0 = if cfg.demo { false } else { sleeping_at(rt.pet, now0, cfg.sleep, cfg.awake) }
+    rt.sleeping_prev = sleeping0
+    rt.sleeping = sleeping0
+    rt.fx.t = 0.0
+    // `--at` pins the animation clock in live mode (mostly for --shot); normally 0.
+    let anim: f64 = if cfg.has_at { cfg.at } else { 0.0 }
+    let need_save = false
+    let last_save_ns = now_mono()
+    let last_sleep_check_ns = now_mono()
+
+    let half = half_screen_new()
+    let canvas = can_new()
+    let need_render = true
+    let quit = false
+    let frame_ns: u64 = 1_000_000_000u64 / cfg.fps
+    let next_frame_ns = now_mono()
+    let last_render_ns = next_frame_ns
+    let rc = 0u8
+
+    while !quit {
+        let now_ns = now_mono()
+        let timeout_ns: u64 = 100_000_000u64
+        if now_ns >= next_frame_ns { timeout_ns = 0u64 }
+        else {
+            timeout_ns = next_frame_ns - now_ns
+            if timeout_ns > 100_000_000u64 { timeout_ns = 100_000_000u64 }
+        }
+        events.clear()
+        let wait_res: Result<u64, std.sys.IoError> = try std.sys.Poll.wait(mut poll, mut events, Option.Some(timeout_ns))
+        let n_ev = match wait_res { .Ok(n) => n, .Err(_) => 0u64 }
+        let stdin_ready = false
+        let sig_ready = false
+        if n_ev > 0u64 {
+            for ev in events { if ev.token.raw == 1u64 { stdin_ready = true } else if ev.token.raw == 2u64 { sig_ready = true } }
+        }
+        if sig_ready {
+            while true {
+                let sr: Result<Option<std.sys.Signal>, std.sys.IoError> = try std.sys.Signals.try_recv(watch)
+                match sr {
+                    .Ok(.Some(_sig)) => { quit = true; break }
+                    .Ok(.None) => break
+                    .Err(_) => { quit = true; break }
+                }
+            }
+        }
+        if stdin_ready {
+            in_buf.clear()
+            let rr: Result<u64, std.sys.IoError> = try std.sys.Stdio.read_in(mut in_buf)
+            match rr {
+                .Ok(n) => {
+                    if n == 0u64 { quit = true }
+                    else {
+                        let kout = Keys {}
+                        scan_keys(in_buf.view_of(), mut kout)
+                        if kout.quit { quit = true }
+                        if !cfg.demo && !quit {
+                            let now_s = now_unix()
+                            let changed = false
+                            if kout.feed { if rt_act(mut rt, ACT_FEED, now_s) { changed = true } }
+                            if kout.play { if rt_act(mut rt, ACT_PLAY, now_s) { changed = true } }
+                            if kout.poke { if rt_act(mut rt, ACT_POKE, now_s) { changed = true } }
+                            if kout.clean { if rt_act(mut rt, ACT_CLEAN, now_s) { changed = true } }
+                            if kout.new_egg {
+                                if rt.pet.dead { if rt_act(mut rt, ACT_POKE, now_s) { changed = true } }
+                                else { let _ = rt_act(mut rt, ACT_NEW, now_s) }
+                            }
+                            if changed { need_save = true }
+                            need_render = true
+                        }
+                    }
+                }
+                .Err(_) => quit = true,
+            }
+        }
+        if quit { break }
+
+        // terminal resize
+        let info_now = query_tty_size()
+        if info_now.cols != layout.cols || info_now.rows != layout.rows || info_now.xpix != last_xpix || info_now.ypix != last_ypix {
+            layout = compute_layout(kitty, info_now)
+            last_xpix = info_now.xpix
+            last_ypix = info_now.ypix
+            half_screen_invalidate(mut half)
+            need_render = true
+        }
+
+        let now_f = now_mono()
+        let due = now_f >= next_frame_ns
+        if due || need_render {
+            if due {
+                let dt_ns = now_f - last_render_ns
+                let dt = dt_ns.to_f64() / 1_000_000_000.0
+                if dt > 0.12 { dt = 0.12 }
+                if dt < 0.0 { dt = 0.0 }
+                anim += dt
+                last_render_ns = now_f
+                next_frame_ns = now_f + frame_ns
+            }
+            if cfg.demo {
+                let (p_d, fx_d, sl_d) = demo_view(anim)
+                render_frame(mut canvas, p_d, fx_d, sl_d)
+            } else {
+                let now_s = now_unix()
+                if now_f >= last_sleep_check_ns + 500_000_000u64 {
+                    last_sleep_check_ns = now_f
+                    rt_sleep_set(mut rt, sleeping_at(rt.pet, now_s, cfg.sleep, cfg.awake))
+                }
+                let sl_now = rt.sleeping
+                let dirty = rt_tick(mut rt, now_s, anim, sl_now)
+                if dirty { need_save = true }
+                render_frame(mut canvas, rt.pet, rt.fx, rt.sleeping)
+                // periodic save (every 10 s while alive, or immediately after a state change)
+                if need_save || now_f >= last_save_ns + 10_000_000_000u64 {
+                    let _ = pet_save_file(save_path, rt.pet)
+                    need_save = false
+                    last_save_ns = now_f
+                }
+            }
+            if !present_frame(layout, mut half, canvas) {
+                rc = 1u8
+                quit = true
+            }
+            need_render = false
+            if !due { last_render_ns = now_f }
+        }
+    }
+
+    if !cfg.demo {
+        let _ = pet_save_file(save_path, rt.pet)
+    }
+    let _ = write_out_ok(term_leave(kitty, true))
+    std.sys.Signals.close(move watch) ?? ()
+    std.sys.Poll.close(mut poll) ?? ()
+    tty_leave_raw(raw_mode)
+    rc
+}
+
+/// Sets the sleeping flag from outside the tick (used by the terminal loop's 2 Hz clock check).
+fn rt_sleep_set(mut rt: Runtime, value: bool) {
+    rt.sleeping = value
+}
+
+// ---------------------------------------------------------------------------
+// --doctor
+// ---------------------------------------------------------------------------
+
+pub fn app_doctor(cfg: AppConfig, now: i64) -> u8 needs { std.sys.Host, std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Tty, std.sys.Poll, std.sys.Clock } {
+    let info = query_tty_size()
+    let term = std.sys.Env.var("TERM") ?? "(unset)"
+    let cterm = std.sys.Env.var("COLORTERM") ?? "(unset)"
+    let kw = std.sys.Env.var("KITTY_WINDOW_ID") ?? ""
+    let tm = std.sys.Env.var("TMUX") ?? ""
+    std.sys.Stdio.write_out("${VERSION} doctor\n") ?? ()
+    std.sys.Stdio.write_out("  stdout tty: ${info.is_tty}   size: ${info.cols}x${info.rows} cells   pixels: ${info.xpix}x${info.ypix}\n") ?? ()
+    let kws = if kw.len() > 0u64 { kw } else { "(unset)" }
+    let tms = if tm.len() > 0u64 { tm } else { "(unset)" }
+    std.sys.Stdio.write_out("  TERM=${term}  COLORTERM=${cterm}  KITTY_WINDOW_ID=${kws}  TMUX=${tms}\n") ?? ()
+    if info.is_tty {
+        let raw = tty_enter_raw()
+        match raw {
+            .Some(m) => {
+                let poll_res: Result<std.sys.Poller, std.sys.IoError> = try std.sys.Poll.open()
+                match poll_res {
+                    .Ok(p) => {
+                        let poll: std.sys.Poller = p
+                        let ok = poll_register_raw(mut poll, 0i32, 1u64)
+                        let events: Vec<std.sys.PollEvent> = Vec.with_capacity<std.sys.PollEvent>(4u64)
+                        let in_buf = std.bytes.Bytes.with_capacity(64u64)
+                        let answered = if ok { detect_kitty(mut poll, mut events, mut in_buf, "auto") } else { false }
+                        let rname = if answered { "kitty" } else { "halfblock" }
+                        std.sys.Stdio.write_out("  kitty probe answered: ${answered}   auto renderer: ${rname}\n") ?? ()
+                        std.sys.Poll.close(mut poll) ?? ()
+                    }
+                    .Err(_) => { std.sys.Stdio.write_out("  kitty probe: could not open poller\n") ?? () }
+                }
+                tty_leave_raw(m)
+            }
+            .None => { std.sys.Stdio.write_out("  kitty probe: stdin is not a tty (use --shot / --status)\n") ?? () }
+        }
+    }
+    let path = save_path_for(cfg)
+    let exists = pet_load_file(path)
+    let pet_line = match exists {
+        .Some(p) => "stage ${pet_label(p)} gen ${p.gen} bond ${p.bond} mistakes ${p.mistakes} hunger ${hearts_shown(p.hunger)}/4 joy ${hearts_shown(p.joy)}/4"
+        .None => "no save yet (a new egg will be created)",
+    }
+    let sl = match exists { .Some(p) => sleeping_at(p, now, cfg.sleep, cfg.awake), .None => false }
+    std.sys.Stdio.write_out("  save: ${path}\n") ?? ()
+    std.sys.Stdio.write_out("  pet: ${pet_line}   sleeping now: ${sl}\n") ?? ()
+    0u8
+}
+
+// ---------------------------------------------------------------------------
+// entry
+// ---------------------------------------------------------------------------
+
+pub fn app_main() -> u8 needs { std.sys.Host, std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Tty, std.sys.Signals, std.sys.Poll, std.sys.Process, std.sys.Clock } {
+    let cfg = app_load_config(std.os.args())
+    if cfg.parse_error.len() > 0u64 {
+        std.sys.Stdio.eprintln("dropet: ${cfg.parse_error}")
+        std.sys.Stdio.eprintln("try: dropet --help")
+        return 2u8
+    }
+    if cfg.help {
+        std.sys.Stdio.write_out("${USAGE}\n") ?? ()
+        return 0u8
+    }
+    if cfg.version {
+        std.sys.Stdio.write_out("${VERSION}\n") ?? ()
+        return 0u8
+    }
+    let now = now_unix()
+    if cfg.doctor { return app_doctor(cfg, now) }
+    if cfg.reset && cfg.shot.len() == 0u64 && !cfg.demo {
+        let path = save_path_for(cfg)
+        let old = pet_load_file(path)
+        let fresh = match old { .Some(v) => pet_new_egg(now, v), .None => pet_new(now, 1u64) }
+        let _ = pet_save_file(path, fresh)
+        if cfg.status { return app_status(cfg, now) }
+        std.sys.Stdio.eprintln("dropet: fresh egg (generation ${fresh.gen}) saved to ${path}")
+        return 0u8
+    }
+    if cfg.status { return app_status(cfg, now) }
+    if cfg.shot.len() > 0u64 { return app_shot(cfg, now) }
+    app_run_ui(cfg)
+}
+
+// ---------------------------------------------------------------------------
+// tests
+// ---------------------------------------------------------------------------
+
+test "config parsing: defaults, every flag, equals form, clamping and errors" {
+    provide { std.sys.Host } {
+    let cfg0 = app_load_config([])
+    assert cfg0.parse_error.len() == 0u64 && cfg0.mode == "auto" && cfg0.fps == 20u64 && cfg0.shot_scale == 4u64
+    assert !cfg0.demo && !cfg0.reset && !cfg0.status && !cfg0.sleep && !cfg0.awake
+    let cfg1 = app_load_config(["--demo", "--at", "13.5", "--fps=30", "--scale", "2", "--mode", "KITTY", "--save", "/tmp/x.save"])
+    assert cfg1.parse_error.len() == 0u64 && cfg1.demo && cfg1.has_at && cfg1.at == 13.5
+    assert cfg1.fps == 30u64 && cfg1.shot_scale == 2u64 && cfg1.mode == "kitty" && cfg1.save_arg == "/tmp/x.save"
+    let cfg2 = app_load_config(["--shot", "/tmp/a.png", "--at=4.25", "--sleep"])
+    assert cfg2.parse_error.len() == 0u64 && cfg2.shot == "/tmp/a.png" && cfg2.has_at && cfg2.at == 4.25 && cfg2.sleep && !cfg2.awake
+    let cfg3 = app_load_config(["--awake", "--status", "--reset", "--borderless"])
+    assert cfg3.parse_error.len() == 0u64 && cfg3.awake && cfg3.status && cfg3.reset && cfg3.borderless
+    let cfg13 = app_load_config(["--status"])
+    assert !cfg13.borderless
+    let cfg4 = app_load_config(["--bogus"])
+    assert cfg4.parse_error.len() > 0u64
+    let cfg5 = app_load_config(["--fps"])
+    assert cfg5.parse_error.len() > 0u64
+    let cfg6 = app_load_config(["--fps", "99"])
+    assert cfg6.parse_error.len() > 0u64
+    let cfg7 = app_load_config(["--mode", "weird"])
+    assert cfg7.parse_error.len() > 0u64
+    let cfg8 = app_load_config(["--sleep", "--awake"])
+    assert cfg8.parse_error.len() > 0u64
+    let cfg9 = app_load_config(["--scale", "0"])
+    assert cfg9.parse_error.len() > 0u64
+    let cfg10 = app_load_config(["--at", "-3"])
+    assert cfg10.parse_error.len() > 0u64
+    let cfg11 = app_load_config(["--shot"])
+    assert cfg11.parse_error.len() > 0u64
+    let cfg12 = app_load_config(["--help"])
+    assert cfg12.help
+    }
+}
+
+test "key scanner decodes pet keys and skips terminal replies" {
+    let k = Keys {}
+    scan_keys(b"f", mut k)
+    assert k.feed && !k.play && !k.poke && !k.clean && !k.quit && !k.new_egg
+    let k2 = Keys {}
+    scan_keys(b"p", mut k2)
+    assert k2.play
+    let k3 = Keys {}
+    scan_keys(b" ", mut k3)
+    assert k3.poke
+    let k4 = Keys {}
+    scan_keys(b"c", mut k4)
+    assert k4.clean
+    let k5 = Keys {}
+    scan_keys(b"1234n", mut k5)
+    assert k5.feed && k5.play && k5.poke && k5.clean && k5.new_egg
+    let k6 = Keys {}
+    scan_keys(b"q", mut k6)
+    assert k6.quit
+    let k7 = Keys {}
+    scan_keys(b"\x1b", mut k7)
+    assert k7.quit
+    // CSI + APC replies must never be read as commands (e.g. the 'c' in a cursor report).
+    let k8 = Keys {}
+    scan_keys(b"\x1b[?62;c\x1b_Gi=31;OK\x1b\\f", mut k8)
+    assert k8.feed && !k8.clean && !k8.quit && !k8.poke && !k8.play
+    // ctrl-c quits
+    let k9 = Keys {}
+    scan_keys(b"\x03", mut k9)
+    assert k9.quit
+}
+
+test "layout: kitty fits and caps at 6x, half-block accepts any size" {
+    let a = compute_layout(true, TtyInfo { cols: 200u64, rows: 60u64, xpix: 1600u64, ypix: 1200u64, is_tty: true })
+    assert a.kitty && a.k_scale == 6u64 && a.k_cols == 90u64 && a.k_rows == 24u64
+    let b = compute_layout(true, TtyInfo { cols: 100u64, rows: 40u64, xpix: 800u64, ypix: 640u64, is_tty: true })
+    assert b.k_scale == 6u64 && b.k_cols == 90u64 && b.k_rows == 30u64
+    let c = compute_layout(false, TtyInfo { cols: 80u64, rows: 24u64, is_tty: true })
+    assert !c.kitty && c.cols == 80u64 && c.rows == 24u64
+}
+
+test "save file round trips through disk, atomic write creates parent dirs" {
+    provide { std.sys.Host } {
+    let dir = std.sys.Env.var("TMPDIR") ?? "/tmp"
+    let path = "${dir}/dropet-save-test/pet.save"
+    let now = 6_000_000i64
+    let p = pet_new(now, 4u64)
+    let _ = pet_egg_poke(mut p, now)
+    let _ = pet_egg_poke(mut p, now)
+    let _ = pet_egg_poke(mut p, now)
+    p.hunger = 2.5
+    p.joy = 3.0
+    p.bond = 9u64
+    p.egg_pokes = 0u64
+    assert pet_save_file(path, p)
+    let got = pet_load_file(path)
+    assert got is .Some
+    let q = match got { .Some(v) => v, .None => PetState {} }
+    assert q.gen == 4u64 && q.stage == STAGE_BABY && q.hunger == 2.5 && q.joy == 3.0 && q.bond == 9u64
+    // Loading a missing file returns None.
+    assert pet_load_file("${dir}/dropet-save-test/nope.save") is .None
+    // Corrupt content returns None.
+    let bad: bool = try {
+        std.sys.Fs.write_atomic("${dir}/dropet-save-test/bad.save", std.bytes.of_str("not a save\n"))?
+        true
+    } catch { std.sys.IoError { .. } => false }
+    assert bad
+    assert pet_load_file("${dir}/dropet-save-test/bad.save") is .None
+    }
+}
