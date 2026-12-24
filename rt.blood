@@ -6,6 +6,26 @@ namespace dropet
 pub const ACT_SWING: u8 = 5u8
 pub const ACT_NEW: u8 = 6u8
 
+// ---- sound-effect event bits (rt_take_sfx) -------------------------------------------------
+// The runtime only marks what happened; hosts decide whether and how to play it (the web
+// build synthesises short Web Audio blips, native hosts currently stay silent).
+pub const SFX_HATCH: u32 = 1u32
+pub const SFX_RARE: u32 = 2u32
+pub const SFX_FEED: u32 = 4u32
+pub const SFX_REFUSE: u32 = 8u32
+pub const SFX_POKE: u32 = 16u32
+pub const SFX_ANNOY: u32 = 32u32
+pub const SFX_WASH: u32 = 64u32
+pub const SFX_PLAY: u32 = 128u32
+pub const SFX_HIT: u32 = 256u32
+pub const SFX_WIN: u32 = 512u32
+pub const SFX_MISS: u32 = 1024u32
+pub const SFX_EVOLVE: u32 = 2048u32
+pub const SFX_NEW_EGG: u32 = 4096u32
+pub const SFX_SLEEP: u32 = 8192u32
+pub const SFX_WAKE: u32 = 16384u32
+pub const SFX_DEATH: u32 = 32768u32
+
 pub struct Runtime {
     pub pet: PetState
     pub fx: PetFx = PetFx {}
@@ -22,10 +42,18 @@ pub struct Runtime {
     pub play_end: f64 = -100.0
     pub play_hits: u32 = 0u32
     pub play_win: bool = false
+    pub sfx: u32 = 0u32
 }
 
 pub fn rt_new(move p: PetState) -> Runtime {
     Runtime { pet: p }
+}
+
+/// Returns the sound-effect bits raised since the last call and clears them.
+pub fn rt_take_sfx(mut rt: Runtime) -> u32 {
+    let v = rt.sfx
+    rt.sfx = 0u32
+    v
 }
 
 fn rt_toast(mut rt: Runtime, text: str, kind: u8, at: f64) {
@@ -54,6 +82,7 @@ fn rt_new_egg(mut rt: Runtime) {
     rt.pet = pet_new_egg(ts, rt.pet)
     rt_reset_fx(mut rt)
     rt_toast(mut rt, "NEW EGG!", 1u8, rt.t)
+    rt.sfx |= SFX_NEW_EGG
 }
 
 fn rt_finish_play(mut rt: Runtime, won: bool) {
@@ -74,11 +103,13 @@ fn rt_swing(mut rt: Runtime, now: i64) -> bool {
         rt.fx.hit_ok = true
         rt.fx.orbit_at = rt.t
         let _ = pet_play_reward(mut rt.pet, 1u32, false)
+        rt.sfx |= SFX_HIT
         if rt.play_hits >= PLAY_HITS_TO_WIN {
             // Winning restores a joy heart and trims a little weight (no double bond).
             let _ = pet_play_reward(mut rt.pet, 0u32, true)
             rt_finish_play(mut rt, true)
             rt_toast(mut rt, "WHEE!", 2u8, rt.t + 0.05)
+            rt.sfx |= SFX_WIN
         }
         rt.pet.last_seen = rt.pet.last_seen
         let _ = now
@@ -87,6 +118,7 @@ fn rt_swing(mut rt: Runtime, now: i64) -> bool {
     // Missed swing: no penalty, just a little wobble from the jump.
     rt.fx.hit_at = rt.t
     rt.fx.hit_ok = false
+    rt.sfx |= SFX_MISS
     false
 }
 
@@ -107,16 +139,20 @@ pub fn rt_act(mut rt: Runtime, act: u8, now: i64) -> bool {
     if rt.pet.stage == STAGE_EGG {
         if a == ACT_POKE {
             rt.fx.poke_at = rt.t
+            rt.sfx |= SFX_POKE
             let adv = pet_egg_poke(mut rt.pet, now)
             if adv.hatched {
                 rt.fx.hatch_at = rt.t
                 rt.fx.orbit_at = rt.t
                 rt.fx.progress = 0.0
-                rt_toast(mut rt, "HATCHED!", 0u8, rt.t)
+                rt_toast(mut rt, hatch_toast_text(rt.pet.blood), hatch_toast_kind(rt.pet.blood), rt.t)
+                rt.sfx |= SFX_HATCH
+                if blood_is_rare(rt.pet.blood) { rt.sfx |= SFX_RARE }
                 return true
             }
             return false
         }
+        rt.sfx |= SFX_REFUSE
         rt_toast(mut rt, "IT'S AN EGG", 0u8, rt.t)
         return false
     }
@@ -124,8 +160,10 @@ pub fn rt_act(mut rt: Runtime, act: u8, now: i64) -> bool {
     if rt.sleeping {
         if a == ACT_POKE || a == ACT_SWING {
             rt.fx.poke_at = rt.t
+            rt.sfx |= SFX_ANNOY
             rt_toast(mut rt, "MRMPH...", 0u8, rt.t)
         } else {
+            rt.sfx |= SFX_REFUSE
             rt_toast(mut rt, "ZZZ...", 0u8, rt.t)
         }
         return false
@@ -136,6 +174,7 @@ pub fn rt_act(mut rt: Runtime, act: u8, now: i64) -> bool {
             return rt_swing(mut rt, now)
         }
         if a == ACT_FEED || a == ACT_CLEAN {
+            rt.sfx |= SFX_REFUSE
             rt_toast(mut rt, "FINISH PLAY!", 0u8, rt.t)
             return false
         }
@@ -151,6 +190,7 @@ pub fn rt_act(mut rt: Runtime, act: u8, now: i64) -> bool {
             rt.feed_busy_until = rt.t + FEED_TOTAL
             rt.fx.orbit_at = rt.t + 0.7
             rt_toast(mut rt, "YUM!", 1u8, rt.t + 0.52)
+            rt.sfx |= SFX_FEED
             return true
         }
         // Refused: the morsel bounces off, the drop shakes its head.
@@ -158,6 +198,7 @@ pub fn rt_act(mut rt: Runtime, act: u8, now: i64) -> bool {
         rt.fx.feed_ok = false
         rt.feed_busy_until = rt.t + 1.2
         rt_toast(mut rt, "TOO FULL", 3u8, rt.t + 0.12)
+        rt.sfx |= SFX_REFUSE
         return false
     }
     if a == ACT_CLEAN {
@@ -168,6 +209,7 @@ pub fn rt_act(mut rt: Runtime, act: u8, now: i64) -> bool {
         rt.fx.clean_had = n.to_u8()
         if n > 0u64 {
             rt_toast(mut rt, "SPARKLE!", 2u8, rt.t + 0.1)
+            rt.sfx |= SFX_WASH
             return true
         }
         rt_toast(mut rt, "ALL CLEAN", 0u8, rt.t + 0.05)
@@ -186,6 +228,7 @@ pub fn rt_act(mut rt: Runtime, act: u8, now: i64) -> bool {
         rt.fx.hit_at = -100.0
         rt.fx.hit_ok = false
         rt.fx.toast = ""
+        rt.sfx |= SFX_PLAY
         return false
     }
     if a == ACT_POKE {
@@ -201,8 +244,10 @@ pub fn rt_act(mut rt: Runtime, act: u8, now: i64) -> bool {
             rt.fx.annoyed_until = rt.t + ANNOY_DURATION
             rt.poke_streak = 0i64
             rt_toast(mut rt, "STOP IT!", 3u8, rt.t)
+            rt.sfx |= SFX_ANNOY
             return false
         }
+        rt.sfx |= SFX_POKE
         if rt.t - rt.last_poke_bond >= POKE_BOND_COOLDOWN {
             rt.last_poke_bond = rt.t
             let _ = pet_poke_reward(mut rt.pet)
@@ -231,7 +276,9 @@ pub fn rt_tick(mut rt: Runtime, now: i64, t: f64, sleeping: bool) -> bool {
         rt.fx.hatch_at = t
         rt.fx.orbit_at = t
         rt.fx.poke_at = -100.0
-        rt_toast(mut rt, "HATCHED!", 0u8, t)
+        rt_toast(mut rt, hatch_toast_text(rt.pet.blood), hatch_toast_kind(rt.pet.blood), t)
+        rt.sfx |= SFX_HATCH
+        if blood_is_rare(rt.pet.blood) { rt.sfx |= SFX_RARE }
         dirty = true
     }
     if adv.evolved {
@@ -245,6 +292,7 @@ pub fn rt_tick(mut rt: Runtime, now: i64, t: f64, sleeping: bool) -> bool {
         } else {
             rt_toast(mut rt, "GREW UP!", 1u8, t)
         }
+        rt.sfx |= SFX_EVOLVE
         if rt.play_active {
             rt_finish_play(mut rt, false)
         }
@@ -254,6 +302,7 @@ pub fn rt_tick(mut rt: Runtime, now: i64, t: f64, sleeping: bool) -> bool {
     if adv.died {
         rt_toast(mut rt, "DRIED OUT", 3u8, t)
         rt.fx.orbit_at = -100.0
+        rt.sfx |= SFX_DEATH
         if rt.play_active { rt_finish_play(mut rt, false) }
         dirty = true
     }
@@ -270,6 +319,7 @@ pub fn rt_tick(mut rt: Runtime, now: i64, t: f64, sleeping: bool) -> bool {
             rt.fx.play_end = t - 0.001
             if timed_out && !rt.sleeping && !rt.pet.dead {
                 rt_toast(mut rt, "AWW...", 0u8, t)
+                rt.sfx |= SFX_MISS
             }
             dirty = true
         }
@@ -280,8 +330,10 @@ pub fn rt_tick(mut rt: Runtime, now: i64, t: f64, sleeping: bool) -> bool {
         rt.fx.orbit_at = -100.0
         if rt.play_active { rt_finish_play(mut rt, false) }
         rt_toast(mut rt, "ZZZ...", 0u8, t)
+        rt.sfx |= SFX_SLEEP
     } else if !rt.sleeping && rt.sleeping_prev {
         rt_toast(mut rt, "GOOD MORNING", 0u8, t)
+        rt.sfx |= SFX_WAKE
     }
     rt.sleeping_prev = rt.sleeping
     rt.fx.progress = stage_progress(rt.pet, now)
@@ -291,6 +343,7 @@ pub fn rt_tick(mut rt: Runtime, now: i64, t: f64, sleeping: bool) -> bool {
 /// Starts a fresh egg at wall time `now` (generation +1), resetting transient effects. Used
 /// by the web build's "new egg" button; native `--reset` does the same on disk.
 pub fn rt_reset_egg(mut rt: Runtime, now: i64) {
+    rt.sfx = 0u32
     rt.pet.last_seen = now
     rt_new_egg(mut rt)
 }
@@ -496,4 +549,71 @@ test "evolution through rt_tick sets the morph anchors and names the adult form"
     assert rt.pet.stage == STAGE_ADULT && rt.pet.form == FORM_SANGUINE
     assert rt.fx.toast == "SANGUINE!" && rt.fx.evolve_to == STAGE_ADULT
     assert rt.fx.progress > 0.99
+    assert (rt_take_sfx(mut rt) & SFX_EVOLVE) != 0u32
+}
+
+test "blood hatch toast and sfx bits for each action family" {
+    let now = 95_000i64
+    // forced rare egg: third poke hatches with a RARE toast + HATCH|RARE|POKE bits
+    let p = pet_new(now, 1u64)
+    p.blood = BLOOD_BOMBAY
+    let rt = rt_new(move p)
+    rt.t = 2.0
+    assert rt_take_sfx(mut rt) == 0u32
+    let _ = rt_act(mut rt, ACT_POKE, now)
+    assert rt_take_sfx(mut rt) == SFX_POKE
+    let _ = rt_act(mut rt, ACT_POKE, now)
+    let _ = rt_take_sfx(mut rt)
+    assert rt_act(mut rt, ACT_POKE, now)
+    let hb = rt_take_sfx(mut rt)
+    assert (hb & SFX_POKE) != 0u32 && (hb & SFX_HATCH) != 0u32 && (hb & SFX_RARE) != 0u32
+    assert rt.pet.blood == BLOOD_BOMBAY
+    assert rt.fx.toast == "RARE BOMBAY!" && rt.fx.toast_kind == 1u8
+    assert rt_take_sfx(mut rt) == 0u32
+    // full -> refused feed blips
+    assert !rt_act(mut rt, ACT_FEED, now)
+    assert (rt_take_sfx(mut rt) & SFX_REFUSE) != 0u32
+    // hungry -> accepted feed
+    let _ = rt_tick(mut rt, now + 1500i64, 11.4, false)
+    let _ = rt_take_sfx(mut rt)
+    assert rt_act(mut rt, ACT_FEED, now + 1500i64)
+    assert (rt_take_sfx(mut rt) & SFX_FEED) != 0u32
+    // wash with a poop
+    rt.pet.poops = 1u8
+    rt.t = 20.0
+    assert rt_act(mut rt, ACT_CLEAN, now + 1500i64)
+    assert (rt_take_sfx(mut rt) & SFX_WASH) != 0u32
+    // play: start, miss, hit, win
+    rt.t = 30.0
+    let _ = rt_tick(mut rt, now + 1500i64, 30.0, false)
+    let _ = rt_take_sfx(mut rt)
+    let _ = rt_act(mut rt, ACT_PLAY, now + 1500i64)
+    assert (rt_take_sfx(mut rt) & SFX_PLAY) != 0u32
+    let _ = rt_act(mut rt, ACT_SWING, now + 1500i64)
+    assert (rt_take_sfx(mut rt) & SFX_MISS) != 0u32
+    let _ = rt_tick(mut rt, now + 1500i64, 30.75, false)
+    let _ = rt_act(mut rt, ACT_SWING, now + 1500i64)
+    assert (rt_take_sfx(mut rt) & SFX_HIT) != 0u32
+    let _ = rt_tick(mut rt, now + 1500i64, 33.75, false)
+    let _ = rt_act(mut rt, ACT_SWING, now + 1500i64)
+    let _ = rt_take_sfx(mut rt)
+    let _ = rt_tick(mut rt, now + 1500i64, 36.75, false)
+    let _ = rt_act(mut rt, ACT_SWING, now + 1500i64)
+    let wb = rt_take_sfx(mut rt)
+    assert (wb & SFX_HIT) != 0u32 && (wb & SFX_WIN) != 0u32
+    // reset egg: NEW_EGG blip, gen bumped, blood unknown
+    rt.t = 40.0
+    rt_reset_egg(mut rt, now + 2000i64)
+    assert (rt_take_sfx(mut rt) & SFX_NEW_EGG) != 0u32
+    assert rt.pet.stage == STAGE_EGG && rt.pet.gen == 2u64 && rt.pet.blood == BLOOD_UNKNOWN
+    // common type hatch toast
+    let q = pet_new(now, 1u64)
+    q.blood = BLOOD_B_POS
+    let rq = rt_new(move q)
+    rq.t = 1.0
+    let _ = rt_act(mut rq, ACT_POKE, now)
+    let _ = rt_act(mut rq, ACT_POKE, now)
+    let _ = rt_act(mut rq, ACT_POKE, now)
+    assert rq.fx.toast == "B+ HATCHED!" && rq.fx.toast_kind == 0u8
+    assert (rt_take_sfx(mut rq) & SFX_RARE) == 0u32
 }

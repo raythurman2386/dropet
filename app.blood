@@ -28,6 +28,11 @@ OPTIONS:
                  (or DROPET_SAVE)
   --sleep        force the drop to be asleep (for screenshots at the wrong time of day)
   --awake        force the drop to stay awake (ignore the 23:00-06:59 sleep schedule)
+  --blood TYPE   hatch as this blood type: O+, A+, B+, AB+, O-, A-, B-, AB- (common) or
+                 Bombay/Oh, Vel/Vel-negative, Rh-null/Rh0 (rare). Default: weighted random
+                 rolled when the egg hatches (the type sets the drop's shade and HUD code)
+  --sound        terminal mode: short bell blips on actions, hatches and evolutions
+  --mute         silence terminal blips (also honours DROPET_SOUND=0)
   --borderless   window mode only: borderless override-redirect overlay at the top-left
                  (mouse only: double-click the top-right HUD corner to quit)
   --mode MODE    auto | kitty | halfblock (default auto: active Kitty probe or half-blocks)
@@ -42,6 +47,14 @@ HOW IT GROWS:
   in ~2 minutes and an adult form in ~30-40 minutes; the pet keeps aging in real time while
   the app is closed. Adult form follows lifetime care quality: 0-1 care mistakes -> SANGUINE
   (crowned Blood drop), 2-4 -> CLOT (chubby blob), 5+ -> CURDLE (jaggy glitch drop).
+
+BLOOD TYPES:
+  Every egg hatches as one of 11 blood types, in shades loosely weighted like human blood
+  groups: O+ 38.5%, A+ 35%, B+ 8.4%, AB+ 3.4%, O- 5.2%, A- 3.1%, B- 0.9%, AB- 0.5%, plus
+  the rare phenotypes Bombay (Oh, emerald, 2.8%), Vel-negative (Vel, magenta, 1.4%) and
+  Rh-null golden blood (Rh0, gold, 0.8%). Rare types total 5% and get a RARE toast + chime.
+  The type is rolled once at hatch, saved, shown in the HUD, and tints the whole drop.
+
   Hunger drains 1 heart / 30 min and joy 1 heart / 40 min while awake (1/4 speed asleep
   23:00-06:59). A meter empty for 8 min is a care mistake. Both empty for 12 h and the drop
   dries out; any interaction then starts a new egg one generation on."
@@ -70,6 +83,9 @@ pub struct AppConfig {
     pub version: bool = false
     pub sleep: bool = false
     pub awake: bool = false
+    pub blood: u8 = BLOOD_UNKNOWN
+    pub sound: bool = false
+    pub mute: bool = false
     pub borderless: bool = false
     pub save_arg: str = ""
     pub parse_error: str = ""
@@ -132,9 +148,11 @@ pub fn app_load_config(args: Vec<str>) -> AppConfig needs { std.sys.Env } {
         if key == "--doctor" { cfg.doctor = true; i += 1u64; continue }
         if key == "--sleep" { cfg.sleep = true; i += 1u64; continue }
         if key == "--awake" { cfg.awake = true; i += 1u64; continue }
+        if key == "--sound" { cfg.sound = true; i += 1u64; continue }
+        if key == "--mute" { cfg.mute = true; i += 1u64; continue }
         if key == "--borderless" { cfg.borderless = true; i += 1u64; continue }
         // flags with values
-        let needs_val = key == "--mode" || key == "--fps" || key == "--at" || key == "--shot" || key == "--scale" || key == "--save"
+        let needs_val = key == "--mode" || key == "--fps" || key == "--at" || key == "--shot" || key == "--scale" || key == "--save" || key == "--blood"
         if needs_val {
             let val = inline_val
             if !has_inline {
@@ -168,6 +186,11 @@ pub fn app_load_config(args: Vec<str>) -> AppConfig needs { std.sys.Env } {
                 } else { cfg.shot_scale = v }
             } else if key == "--save" {
                 if val.len() == 0u64 { if cfg.parse_error.len() == 0u64 { cfg.parse_error = "--save needs a path" } } else { cfg.save_arg = val.clone() }
+            } else if key == "--blood" {
+                match blood_parse(val) {
+                    .Some(b) => { cfg.blood = b }
+                    .None => { if cfg.parse_error.len() == 0u64 { cfg.parse_error = "blood must be O+, A+, B+, AB+, O-, A-, B-, AB-, Bombay/Oh, Vel or Rh-null (got '${val}')" } }
+                }
             }
             i += 1u64
             continue
@@ -177,6 +200,15 @@ pub fn app_load_config(args: Vec<str>) -> AppConfig needs { std.sys.Env } {
     }
     if cfg.sleep && cfg.awake && cfg.parse_error.len() == 0u64 {
         cfg.parse_error = "--sleep and --awake cannot be combined"
+    }
+    if cfg.sound && cfg.mute && cfg.parse_error.len() == 0u64 {
+        cfg.parse_error = "--sound and --mute cannot be combined"
+    }
+    if !cfg.sound && !cfg.mute {
+        // Opt-in via env for terminal users who want blips everywhere; --sound/--mute win.
+        let env_s = std.sys.Env.var("DROPET_SOUND") ?? ""
+        let es = std.text.lower(env_s.trim())
+        if es == "1" || es == "on" || es == "true" || es == "yes" { cfg.sound = true }
     }
     cfg
 }
@@ -228,10 +260,16 @@ pub fn load_pet_live(cfg: AppConfig, path: str, now: i64) -> (PetState, bool) ne
         } else {
             pet_new(now, 1u64)
         }
+        if cfg.blood < BLOOD_COUNT { fresh.blood = cfg.blood }
         let _ = pet_save_file(path, fresh)
         return (fresh, true)
     }
     let p = match existed { .Some(v) => v, .None => pet_new(now, 1u64) }
+    // --blood forces the type for a new or still-unhatched egg (before offline ageing can
+    // hatch it); an already-hatched pet keeps the type it rolled.
+    if cfg.blood < BLOOD_COUNT && (p.stage == STAGE_EGG && p.blood == BLOOD_UNKNOWN || !had) {
+        p.blood = cfg.blood
+    }
     if had {
         // Offline catch-up uses the 24h average sleep-drain factor.
         let adv = pet_advance(mut p, now, SLEEP_AVG_FACTOR)
@@ -273,6 +311,13 @@ pub fn app_status(cfg: AppConfig, now: i64) -> u8 needs { std.sys.Env, std.sys.S
     std.sys.Stdio.write_out("dropet ${VERSION}  generation ${p.gen}  ${stage_word}  (${state_word})\n") ?? ()
     std.sys.Stdio.write_out("  hunger ${hearts_shown(p.hunger)}/4  joy ${hearts_shown(p.joy)}/4  weight ${p.weight}  poops ${p.poops}\n") ?? ()
     std.sys.Stdio.write_out("  bond ${bond_s}  care this stage ${care_s}/${need_c}  care mistakes ${p.mistakes}  progress ${prog_pct}%\n") ?? ()
+    if p.stage == STAGE_EGG || p.blood >= BLOOD_COUNT {
+        std.sys.Stdio.write_out("  blood: not rolled yet (hatches as one of 11 types; --blood TYPE forces one)\n") ?? ()
+    } else if blood_is_rare(p.blood) {
+        std.sys.Stdio.write_out("  blood: ${blood_name(p.blood)} (${blood_code(p.blood)}) - RARE\n") ?? ()
+    } else {
+        std.sys.Stdio.write_out("  blood: ${blood_name(p.blood)} (${blood_code(p.blood)})\n") ?? ()
+    }
     std.sys.Stdio.write_out("  age ${fmt_age(now - p.born_at)}  pokes ${p.pokes}  feeds ${p.feeds}  plays ${p.plays}  washes ${p.cleans}\n") ?? ()
     if p.dead {
         std.sys.Stdio.write_out("  state: DRIED OUT - run with --reset or interact to start a new egg\n") ?? ()
@@ -297,7 +342,7 @@ pub fn app_shot(cfg: AppConfig, now: i64) -> u8 needs { std.sys.Env, std.sys.Std
     let c = can_new()
     if cfg.demo {
         let at = if cfg.has_at { cfg.at } else { 0.0 }
-        let (p, fx, sleeping) = demo_view(at)
+        let (p, fx, sleeping) = demo_view_blood(at, cfg.blood)
         render_frame(mut c, p, fx, sleeping)
     } else {
         let path = save_path_for(cfg)
@@ -494,6 +539,34 @@ fn scan_keys(bytes: [u8], mut out: Keys) {
     }
 }
 
+/// How many terminal BELs a batch of runtime sound bits deserves: 3 for a rare hatch or
+/// death, 2 for a hatch / evolution / game win / new egg, 1 for ordinary action feedback,
+/// 0 for silent bookkeeping (sleep/wake transitions, misses, plain pokes on refused actions).
+fn sfx_bell_count(bits: u32) -> u8 {
+    if (bits & (SFX_RARE | SFX_DEATH)) != 0u32 { return 3u8 }
+    if (bits & (SFX_HATCH | SFX_EVOLVE | SFX_WIN | SFX_NEW_EGG)) != 0u32 { return 2u8 }
+    if (bits & (SFX_FEED | SFX_REFUSE | SFX_ANNOY | SFX_WASH | SFX_PLAY | SFX_HIT)) != 0u32 { return 1u8 }
+    0u8
+}
+
+fn ring_bells(bits: u32, enabled: bool) needs { std.sys.Stdio } {
+    if !enabled { return }
+    let n = sfx_bell_count(bits)
+    if n == 0u8 { return }
+    // BEL is the only universal terminal "blip": no assets, no blocking, and mute/visual
+    // bell settings still apply in the emulator. Rare/death get a triple, big events a pair.
+    let i = 0u8
+    while i < n {
+        let _ = write_out_ok("\x07")
+        i += 1u8
+    }
+}
+
+fn play_terminal_sfx(mut rt: Runtime, enabled: bool) needs { std.sys.Stdio } {
+    let bits = rt_take_sfx(mut rt)
+    ring_bells(bits, enabled)
+}
+
 fn present_frame(layout: Layout, mut half: HalfScreen, c: Canvas) -> bool needs { std.sys.Stdio } {
     if layout.kitty {
         let bytes = kitty_frame(c, layout.k_scale, layout.k_cols, layout.k_rows, layout.k_row0, layout.k_col0)
@@ -638,6 +711,7 @@ fn app_run_ui(cfg: AppConfig) -> u8 needs { std.sys.Host, std.sys.Stdio, std.sys
                                 else { let _ = rt_act(mut rt, ACT_NEW, now_s) }
                             }
                             if changed { need_save = true }
+                            play_terminal_sfx(mut rt, cfg.sound)
                             need_render = true
                         }
                     }
@@ -660,6 +734,7 @@ fn app_run_ui(cfg: AppConfig) -> u8 needs { std.sys.Host, std.sys.Stdio, std.sys
         let now_f = now_mono()
         let due = now_f >= next_frame_ns
         if due || need_render {
+            let anim_prev = anim
             if due {
                 let dt_ns = now_f - last_render_ns
                 let dt = dt_ns.to_f64() / 1_000_000_000.0
@@ -670,7 +745,8 @@ fn app_run_ui(cfg: AppConfig) -> u8 needs { std.sys.Host, std.sys.Stdio, std.sys
                 next_frame_ns = now_f + frame_ns
             }
             if cfg.demo {
-                let (p_d, fx_d, sl_d) = demo_view(anim)
+                if cfg.sound && due { ring_bells(demo_sfx_between_blood(anim_prev, anim, cfg.blood), true) }
+                let (p_d, fx_d, sl_d) = demo_view_blood(anim, cfg.blood)
                 render_frame(mut canvas, p_d, fx_d, sl_d)
             } else {
                 let now_s = now_unix()
@@ -681,6 +757,7 @@ fn app_run_ui(cfg: AppConfig) -> u8 needs { std.sys.Host, std.sys.Stdio, std.sys
                 let sl_now = rt.sleeping
                 let dirty = rt_tick(mut rt, now_s, anim, sl_now)
                 if dirty { need_save = true }
+                play_terminal_sfx(mut rt, cfg.sound)
                 render_frame(mut canvas, rt.pet, rt.fx, rt.sleeping)
                 // periodic save (every 10 s while alive, or immediately after a state change)
                 if need_save || now_f >= last_save_ns + 10_000_000_000u64 {
@@ -788,9 +865,11 @@ pub fn app_main() -> u8 needs { std.sys.Host, std.sys.Stdio, std.sys.Env, std.sy
         let path = save_path_for(cfg)
         let old = pet_load_file(path)
         let fresh = match old { .Some(v) => pet_new_egg(now, v), .None => pet_new(now, 1u64) }
+        if cfg.blood < BLOOD_COUNT { fresh.blood = cfg.blood }
         let _ = pet_save_file(path, fresh)
         if cfg.status { return app_status(cfg, now) }
-        std.sys.Stdio.eprintln("dropet: fresh egg (generation ${fresh.gen}) saved to ${path}")
+        let extra = if cfg.blood < BLOOD_COUNT { " - ${blood_name(cfg.blood)}" } else { "" }
+        std.sys.Stdio.eprintln("dropet: fresh egg (generation ${fresh.gen}${extra}) saved to ${path}")
         return 0u8
     }
     if cfg.status { return app_status(cfg, now) }
@@ -834,7 +913,32 @@ test "config parsing: defaults, every flag, equals form, clamping and errors" {
     assert cfg11.parse_error.len() > 0u64
     let cfg12 = app_load_config(["--help"])
     assert cfg12.help
+    let cfg14 = app_load_config(["--blood", "bombay", "--sound", "--reset"])
+    assert cfg14.parse_error.len() == 0u64 && cfg14.blood == BLOOD_BOMBAY && cfg14.sound && !cfg14.mute
+    let cfg15 = app_load_config(["--blood=Rh-null", "--mute"])
+    assert cfg15.parse_error.len() == 0u64 && cfg15.blood == BLOOD_RH_NULL && cfg15.mute && !cfg15.sound
+    let cfg16 = app_load_config(["--blood", "plasma"])
+    assert cfg16.parse_error.len() > 0u64
+    let cfg17 = app_load_config(["--blood"])
+    assert cfg17.parse_error.len() > 0u64
+    let cfg18 = app_load_config(["--sound", "--mute"])
+    assert cfg18.parse_error.len() > 0u64
+    let cfg19 = app_load_config(["--blood", "O-"])
+    assert cfg19.parse_error.len() == 0u64 && cfg19.blood == BLOOD_O_NEG
     }
+}
+
+test "terminal blips: big events ring longer and sleep chatter stays silent" {
+    assert sfx_bell_count(0u32) == 0u8
+    assert sfx_bell_count(SFX_SLEEP | SFX_WAKE) == 0u8
+    assert sfx_bell_count(SFX_POKE) == 0u8
+    assert sfx_bell_count(SFX_FEED) == 1u8
+    assert sfx_bell_count(SFX_REFUSE | SFX_POKE) == 1u8
+    assert sfx_bell_count(SFX_HATCH | SFX_POKE) == 2u8
+    assert sfx_bell_count(SFX_EVOLVE) == 2u8
+    assert sfx_bell_count(SFX_WIN | SFX_HIT) == 2u8
+    assert sfx_bell_count(SFX_HATCH | SFX_RARE | SFX_POKE) == 3u8
+    assert sfx_bell_count(SFX_DEATH) == 3u8
 }
 
 test "key scanner decodes pet keys and skips terminal replies" {

@@ -3,6 +3,7 @@ namespace dropet_web
 
 struct WebState {
     demo: bool = false
+    demo_last_t: f64 = 0.0
     rt: dropet.Runtime
     canvas: dropet.Canvas
 }
@@ -47,6 +48,10 @@ pub fn pet_close(handle: u64) -> bool {
 pub fn pet_set_demo(handle: u64, demo: bool) -> bool {
     let .Some(s) = std.hot.try_box_take<WebState>(handle) else { return false }
     defer { std.hot.box_put<WebState>(handle, move s) }
+    if demo != s.demo {
+        s.rt.sfx = 0u32
+        s.demo_last_t = 0.0
+    }
     s.demo = demo
     true
 }
@@ -55,11 +60,25 @@ pub fn pet_set_demo(handle: u64, demo: bool) -> bool {
 pub fn pet_step(handle: u64, now: i64, t: f64, hour: i64) -> u32 {
     let .Some(s) = std.hot.try_box_take<WebState>(handle) else { return 0u32 }
     defer { std.hot.box_put<WebState>(handle, move s) }
-    if s.demo { return 0u32 }
+    if s.demo {
+        // Demo mode has no runtime tick; surface the scripted timeline's blips instead.
+        let bits = dropet.demo_sfx_between(s.demo_last_t, t)
+        s.rt.sfx |= bits
+        s.demo_last_t = t
+        return 0u32
+    }
     let sl = web_is_sleeping(s.rt.pet, hour)
     s.rt.sleeping = sl
     let dirty = dropet.rt_tick(mut s.rt, now, t, sl)
     if dirty { 1u32 } else { 0u32 }
+}
+
+/// Returns and clears the sound-effect event bits raised since the last call.
+@export("pet_take_sfx")
+pub fn pet_take_sfx(handle: u64) -> u32 {
+    let .Some(s) = std.hot.try_box_take<WebState>(handle) else { return 0u32 }
+    defer { std.hot.box_put<WebState>(handle, move s) }
+    dropet.rt_take_sfx(mut s.rt)
 }
 
 /// Renders the current frame into `out` as 120*80*4 RGBA bytes (alpha 255).

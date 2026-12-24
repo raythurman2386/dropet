@@ -344,7 +344,7 @@ fn run() -> u8 needs { ui.WindowHost, std.sys.Host } {
                 next_frame_ms = now_f + frame_ms
             }
             if cfg.demo {
-                let (p_d, fx_d, sl_d) = dropet.demo_view(anim)
+                let (p_d, fx_d, sl_d) = dropet.demo_view_blood(anim, cfg.blood)
                 dropet.render_frame(mut canvas, p_d, fx_d, sl_d)
             } else {
                 let now_s = now_unix()

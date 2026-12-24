@@ -129,6 +129,32 @@ Source: [blood-lang.org](https://blood-lang.org) (header lockup SVG) and its
 - **A wink to the name:** the Sanguine adult (good care) gets a small gold crown on the drop's
   tip and the Blood-red brand silhouette; the pet's overall body *is* the logo growing up.
 
+## 4. Blood types for the hatch roll (game weights, not medical data)
+
+Background read for the rarity ordering and palette:
+[Blood Groups in Infection and Host Susceptibility (Clin Microbiol Rev, 2015)](https://journals.asm.org/doi/10.1128/cmr.00109-14)
+(ABO distributions vary by population; O and A are frequently the most common, AB the
+least), the [American Red Cross blood types overview](https://www.redcrossblood.org/donate-blood/blood-types.html),
+[Bombay phenotype (Oh)](https://en.wikipedia.org/wiki/Bombay_phenotype),
+[Vel blood group](https://en.wikipedia.org/wiki/Vel_blood_group) and
+[Rh-null phenotype](https://en.wikipedia.org/wiki/Rh_null_phenotype).
+
+- Real-world **ABO/Rh** ordering: O+ and A+ common, B+ less so, AB+ rarer; Rh-negative is
+  less common than Rh-positive in most populations. dropet uses rounded weights (O+ 38.5,
+  A+ 35, B+ 8.4, AB+ 3.4, O- 5.2, A- 3.1, B- 0.9, AB- 0.5 out of 1000) as game probabilities,
+  not a clinical table.
+- Real-world **rare phenotypes**: Bombay (Oh), Vel-negative and Rh-null are genuinely very
+  rare (Rh-null is famously ~1 in 6 million). A virtual pet would essentially never show
+  them at real frequencies, so dropet boosts them to 2.8% / 1.4% / 0.8% (rare total 5%):
+  rare enough to feel special, common enough to see in a long-lived pet or the rotating demo.
+- **Palette idea:** let ABO/Rh types move across primary-ish hues — crimson, vermilion,
+  blue, violet, with darker Rh-negative variants — and give the three rare phenotypes their
+  own jewel tones: emerald for Bombay, magenta for Vel-negative and gold for "golden blood"
+  (Rh-null). The tiny HUD codes `Oh`, `Vel`, `Rh0` are 3×5 pixel-font abbreviations.
+
+No third-party medical text or imagery is included; the table is an original game design
+informed by these public background sources.
+
 ## Sources
 
 - Tamagotchi P1/P2 guide: https://buy-tamagotchis.com/tamagotchi-p1-p2-guide
@@ -142,6 +168,10 @@ Source: [blood-lang.org](https://blood-lang.org) (header lockup SVG) and its
 - xAI Grok Bot launch/design posts (as linked from the Atlas): https://x.ai/news/introducing-grok-bot ,
   https://x.ai/news/designing-grok-bot
 - Blood: https://blood-lang.org and https://blood-lang.org/favicon.svg
+- Blood type background: https://journals.asm.org/doi/10.1128/cmr.00109-14 ,
+  https://www.redcrossblood.org/donate-blood/blood-types.html ,
+  https://en.wikipedia.org/wiki/Bombay_phenotype , https://en.wikipedia.org/wiki/Vel_blood_group ,
+  https://en.wikipedia.org/wiki/Rh_null_phenotype
 
 ## Licensing note
 

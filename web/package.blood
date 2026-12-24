@@ -11,7 +11,7 @@ Package {
     entry: "dropet_web.main"
     caps: [.Fs, .Net, .Process, .Env, .Stdio, .Tty, .Clock, .Random, .Scheduler]
     ffi: Ffi { symbols: [
-        "pet_open", "pet_close", "pet_set_demo", "pet_step", "pet_render",
+        "pet_open", "pet_close", "pet_set_demo", "pet_step", "pet_take_sfx", "pet_render",
         "pet_click", "pet_gaze", "pet_save_text", "pet_reset",
     ] }
     deps: [

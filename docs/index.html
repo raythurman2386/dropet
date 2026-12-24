@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>dropet — a tiny blood-drop pet in pure Blood</title>
-<meta name="description" content="dropet: a 120×80 pixel-art blood-drop desktop pet compiled from pure Blood to WebAssembly. Feed it, poke it, play with it, watch it grow.">
+<meta name="description" content="dropet: a 120×80 pixel-art blood-drop desktop pet compiled from pure Blood to WebAssembly. Eleven blood types, sound blips, feed it, poke it, play with it, watch it grow.">
 <meta property="og:title" content="dropet — a tiny blood-drop pet">
 <meta property="og:description" content="A 120×80 pixel-art blood-drop pet that grows as you poke it, feed it and play with it. Pure Blood, compiled to WebAssembly.">
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%230e0e0e'/%3E%3Cpath d='M30 12a2 2 0 0 1 4 0l11 20a15 15 0 1 1-26 0z' fill='%23dc1f3a'/%3E%3Cpath d='M25 36l2 5M33 34l2 5' stroke='%23fff' stroke-width='3' stroke-linecap='round'/%3E%3C/svg%3E">
@@ -106,6 +106,7 @@
   button:disabled { opacity: .38; cursor: not-allowed; }
   button.ghost { background: transparent; color: var(--dim); border-style: dashed; }
   button.ghost:hover:not(:disabled) { color: var(--text); }
+  button.ghost[aria-pressed="false"] { color: #7a6476; border-color: #3a2334; }
   .spacer { flex: 1 1 auto; }
   .status {
     display: flex; flex-wrap: wrap; justify-content: space-between; gap: 8px;
@@ -149,7 +150,7 @@
     </div>
     <a class="repo" href="https://github.com/raythurman2386/dropet">github.com/raythurman2386/dropet</a>
   </header>
-  <p class="tag">A tiny <b>blood-drop pet</b> that grows as you poke it, feed it and play with it. Everything you see — the 120×80 pixel art, the faces, the orbiting loops, the whole Tamagotchi-ish brain — is <b>pure Blood compiled to WebAssembly</b>. Your pet lives in this browser's <code>localStorage</code>.</p>
+  <p class="tag">A tiny <b>blood-drop pet</b> that grows as you poke it, feed it and play with it. Every egg hatches as one of <b>eleven blood types</b> — eight ABO/Rh shades plus rare Bombay, Vel-negative and golden Rh-null — each with its own colour. Everything you see and hear — the 120×80 pixel art, faces, orbiting loops, the Tamagotchi-ish brain and the little blips — is <b>pure Blood compiled to WebAssembly</b>. Your pet lives in this browser's <code>localStorage</code>.</p>
 
   <div class="stage">
     <canvas id="screen" class="screen" width="120" height="80" tabindex="0" aria-label="dropet, a pixel-art blood-drop pet. Click the buttons below or inside the bottom bar to feed, play, poke or wash it."></canvas>
@@ -164,19 +165,24 @@
     <button class="poke" id="btn-poke" type="button" title="Poke the drop">Poke <kbd>Space</kbd></button>
     <button class="wash" id="btn-wash" type="button" title="Wash the ledge">Wash <kbd>C</kbd></button>
     <span class="spacer"></span>
+    <button class="ghost" id="btn-sound" type="button" aria-pressed="true" title="Toggle sound effects (M)">Sound: on</button>
     <button class="ghost" id="btn-demo" type="button" title="Watch the 48 s scripted showcase">Watch demo</button>
     <button class="ghost" id="btn-new" type="button" title="Start a fresh egg">New egg</button>
   </div>
 
   <div class="status">
     <span><span class="dot" id="dot"></span><b id="mode-label">Live pet</b> · <span id="save-label">saved in this browser</span></span>
-    <span id="hint">Hover to make its eyes follow you.</span>
+    <span id="hint">Hover to make its eyes follow you. M toggles the blips.</span>
   </div>
 
   <div class="hay">
     <div>
       <strong>HOW TO CARE</strong>
       Feed when the red hearts drop (refused when full). Poke for bond — not too fast! Wash the little poop piles. Play the orb game: while the orb glows in the upper arc, hit the scene with <kbd>Space</kbd> / tap / Poke; 3 hits win a joy heart.
+    </div>
+    <div>
+      <strong>BLOOD TYPES</strong>
+      The type is rolled once when the egg hatches and saved with your pet. Common: <b>O+</b> 38.5%, <b>A+</b> 35%, <b>B+</b> 8.4%, <b>AB+</b> 3.4%, <b>O−</b> 5.2%, <b>A−</b> 3.1%, <b>B−</b> 0.9%, <b>AB−</b> 0.5%. Rare 5% total: <b>Bombay</b> (Oh, emerald), <b>Vel-negative</b> (Vel, magenta), <b>Rh-null</b> (Rh0, gold) — they get a RARE toast and fanfare.
     </div>
     <div>
       <strong>HOW IT GROWS</strong>
@@ -189,10 +195,10 @@
   </div>
 
   <footer>
-    <span class="blood">pure Blood</span> → WebAssembly · 0 imports · 169 KB wasm · pixels drawn in Blood, not CSS<br>
+    <span class="blood">pure Blood</span> → WebAssembly · 0 imports · 178 KB wasm · pixels drawn in Blood, not CSS<br>
     <a class="repo" href="https://github.com/raythurman2386/dropet">source &amp; docs</a> · the same code runs in your terminal and as an always-on-top desktop widget
   </footer>
 </main>
-<script src="app.js?v=1"></script>
+<script src="app.js?v=2"></script>
 </body>
 </html>

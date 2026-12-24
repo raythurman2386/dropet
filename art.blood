@@ -191,15 +191,69 @@ struct Pal {
     outline: u32,
 }
 
-fn pal_for(stage: u8, form: u8) -> Pal {
-    if stage == STAGE_ADULT && form == FORM_SANGUINE {
-        Pal { base: 0xe0223f, hi: 0xff8fa2, glint: 0xfff3dc, shade: 0xa0122c, outline: 0x3a0712 }
-    } else if stage == STAGE_ADULT && form == FORM_CLOT {
-        Pal { base: 0xcf2a44, hi: 0xff9aa9, glint: 0xffe6ec, shade: 0x8c1a30, outline: 0x33070f }
-    } else if stage == STAGE_ADULT && form == FORM_CURDLE {
-        Pal { base: 0xa63a4c, hi: 0xd98a95, glint: 0xf0c9cf, shade: 0x66202e, outline: 0x2a0a10 }
+/// One hue family per blood type: the eight ABO/Rh standards run red -> vermilion -> blue ->
+/// violet (Rh-negative in deeper shades), and the three rare phenotypes get their own jewel
+/// colours (Bombay emerald, Vel-negative magenta, Rh-null "golden blood"). Every outline stays
+/// dark and every highlight light so the white tick eyes and the HUD code read clearly.
+pub fn pal_blood(blood: u8) -> Pal {
+    if blood == BLOOD_A_POS {
+        Pal { base: 0xe8442a, hi: 0xff9a7a, glint: 0xffe8df, shade: 0xa82a16, outline: 0x3a0d06 }
+    } else if blood == BLOOD_B_POS {
+        Pal { base: 0x2f6fe8, hi: 0x87b4ff, glint: 0xe4f0ff, shade: 0x1a44a8, outline: 0x081638 }
+    } else if blood == BLOOD_AB_POS {
+        Pal { base: 0x8a45e0, hi: 0xc79bff, glint: 0xf0e4ff, shade: 0x57269c, outline: 0x1c0a38 }
+    } else if blood == BLOOD_O_NEG {
+        Pal { base: 0xa81733, hi: 0xe25a70, glint: 0xffd6dd, shade: 0x6a0c20, outline: 0x22040a }
+    } else if blood == BLOOD_A_NEG {
+        Pal { base: 0xb8331f, hi: 0xe9856c, glint: 0xffe0d6, shade: 0x741c10, outline: 0x280803 }
+    } else if blood == BLOOD_B_NEG {
+        Pal { base: 0x1f4cb3, hi: 0x6f98f0, glint: 0xd9e6ff, shade: 0x112b74, outline: 0x050c24 }
+    } else if blood == BLOOD_AB_NEG {
+        Pal { base: 0x6330b0, hi: 0xa57ce8, glint: 0xe6d8ff, shade: 0x3e1a78, outline: 0x14062c }
+    } else if blood == BLOOD_BOMBAY {
+        Pal { base: 0x10a878, hi: 0x5fe3b8, glint: 0xe2fff5, shade: 0x07644a, outline: 0x02261b }
+    } else if blood == BLOOD_VEL {
+        Pal { base: 0xd93a8c, hi: 0xff8fc6, glint: 0xffe3f2, shade: 0x8f1a58, outline: 0x31081e }
+    } else if blood == BLOOD_RH_NULL {
+        Pal { base: 0xe8a51c, hi: 0xffd778, glint: 0xfff6d8, shade: 0xa06a08, outline: 0x382303 }
     } else {
+        // O+ (and any unknown id): the classic Blood red
         Pal { base: BLOOD, hi: BLOOD_HI, glint: BLOOD_GLINT, shade: BLOOD_SHADE, outline: BLOOD_OUTLINE }
+    }
+}
+
+fn pal_for(stage: u8, form: u8, blood: u8) -> Pal {
+    let b = pal_blood(blood)
+    if stage == STAGE_ADULT && form == FORM_SANGUINE {
+        // good care: brightest, most saturated version of the type's shade
+        Pal {
+            base: col_lerp(b.base, 0xffffff, 0.04)
+            hi: col_lerp(b.hi, 0xffffff, 0.12)
+            glint: col_lerp(b.glint, 0xffffff, 0.2)
+            shade: b.shade
+            outline: b.outline
+        }
+    } else if stage == STAGE_ADULT && form == FORM_CLOT {
+        // normal care: a touch rosier/lighter, with added blush pixels elsewhere
+        Pal {
+            base: col_lerp(b.base, 0xffffff, 0.08)
+            hi: col_lerp(b.hi, 0xffffff, 0.15)
+            glint: b.glint
+            shade: col_lerp(b.shade, 0x000000, 0.05)
+            outline: b.outline
+        }
+    } else if stage == STAGE_ADULT && form == FORM_CURDLE {
+        // poor care: dulled toward ashen grey, keeping just a hint of the original hue
+        let grey = 0x6b5c62u32
+        Pal {
+            base: col_lerp(b.base, grey, 0.46)
+            hi: col_lerp(b.hi, grey, 0.48)
+            glint: col_lerp(b.glint, grey, 0.5)
+            shade: col_lerp(b.shade, 0x1c1418, 0.4)
+            outline: col_lerp(b.outline, 0x140d10, 0.4)
+        }
+    } else {
+        b
     }
 }
 
@@ -489,6 +543,22 @@ fn draw_hud(mut c: Canvas, p: PetState, fx: PetFx, sleeping: bool, t: f64) {
     else if p.stage == STAGE_ADULT && p.form == FORM_SANGUINE { lc = GOLD }
     else if p.stage == STAGE_ADULT && p.form == FORM_CURDLE { lc = 0xe69aa6 }
     font_draw(mut c, lx, 3i64, 1i64, label, lc)
+    // blood type code just left of the stage label (once hatched)
+    if p.stage != STAGE_EGG && !p.dead && p.blood < BLOOD_COUNT {
+        let tcode = blood_code(p.blood)
+        let tw = font_width(tcode, 1i64)
+        let tx = lx - 4i64 - tw
+        if tx >= 67i64 {
+            let bp = pal_blood(p.blood)
+            let tc = if sleeping { col_mul(bp.hi, 0.72) } else { bp.hi }
+            font_draw(mut c, tx, 3i64, 1i64, tcode, tc)
+            if blood_is_rare(p.blood) && !sleeping {
+                can_px(mut c, tx - 3i64, 3i64, bp.glint)
+                can_px(mut c, tx - 2i64, 4i64, bp.hi)
+                can_px(mut c, tx - 3i64, 5i64, bp.glint)
+            }
+        }
+    }
 
     // progress rail (rows 10-11, 108 px wide)
     can_hline(mut c, 6i64, 113i64, 10i64, BAR_TRACK)
@@ -693,10 +763,11 @@ fn draw_egg(mut c: Canvas, cx: f64, cy: f64, rx: f64, ry: f64, rot: f64, cracks:
     }
 }
 
-fn draw_egg_shards(mut c: Canvas, cx: f64, cy: f64, age: f64) {
+fn draw_egg_shards(mut c: Canvas, cx: f64, cy: f64, age: f64, blood: u8) {
     if age < 0.0 || age >= 0.75 { return }
     let u = age / 0.75
     let out = exp_out(u)
+    let bp = pal_blood(blood)
     let k = 0i64
     while k < 7i64 {
         let ang = -2.9 + k.to_f64() * 0.92 + 0.3 * hash01(k.to_u64(), 3u64)
@@ -704,13 +775,13 @@ fn draw_egg_shards(mut c: Canvas, cx: f64, cy: f64, age: f64) {
         let x = cx + ang.cos() * (4.0 + sp * out) * 1.85
         let y = cy - 2.5 + ang.sin() * (4.0 + sp * out) - 5.0 * arc(u) + 32.0 * u * u
         let alpha = 1.0 - u
-        let col = if k % 2i64 == 0i64 { BLOOD_HI } else { BLOOD }
+        let col = if k % 2i64 == 0i64 { bp.hi } else { bp.base }
         let xi = x.round().to_i64()
         let yi = y.round().to_i64()
         can_blend(mut c, xi, yi, col, alpha)
         can_blend(mut c, xi + 1i64, yi, col, alpha * 0.8)
         can_blend(mut c, xi, yi + 1i64, col, alpha * 0.7)
-        if k % 3i64 == 0i64 { can_blend(mut c, xi + 1i64, yi + 1i64, 0xffd9e2, alpha) }
+        if k % 3i64 == 0i64 { can_blend(mut c, xi + 1i64, yi + 1i64, bp.glint, alpha) }
         k += 1i64
     }
 }
@@ -975,8 +1046,8 @@ fn draw_pet(mut c: Canvas, p: PetState, fx: PetFx, sleeping: bool) {
     let cur_spec = if dead { StageSpec { shape: SHAPE_DROP, r: 11.2, d: 1.06, sy: 0.62 } } else { stage_spec(p.stage, p.form) }
     let old_stage = if fx.evolve_from >= STAGE_BABY && fx.evolve_from <= STAGE_TEEN { fx.evolve_from } else { p.stage }
     let old_spec = if morphing { stage_spec(old_stage, fx.evolve_from_form) } else { cur_spec }
-    let cur_pal = if dead { pal_dead() } else { pal_for(p.stage, p.form) }
-    let old_pal = if morphing { pal_for(old_stage, fx.evolve_from_form) } else { cur_pal }
+    let cur_pal = if dead { pal_dead() } else { pal_for(p.stage, p.form, p.blood) }
+    let old_pal = if morphing { pal_for(old_stage, fx.evolve_from_form, p.blood) } else { cur_pal }
     let pal = pal_lerp(old_pal, cur_pal, ms)
 
     // hatch pop-in
@@ -1246,20 +1317,24 @@ fn draw_pet(mut c: Canvas, p: PetState, fx: PetFx, sleeping: bool) {
 
     // ---------------- form-specific ornaments ----------------
     if !dead && p.stage == STAGE_ADULT && p.form == FORM_SANGUINE && ms > 0.82 {
-        // gold crown resting on the drop's pointed tip
+        // crown resting on the drop's pointed tip: gold normally, pale platinum on a golden
+        // Rh-null drop so it still reads against the body
         let top_d = lerp_f(old_spec.d, cur_spec.d, ms)
         let tip_y = cy - top_d * rx * sy
         let ccx = cx.round().to_i64()
         let bob = if sleeping { 0i64 } else if (t * 1.7).sin() > 0.55 { 1i64 } else { 0i64 }
         let yb = (tip_y + 0.2).round().to_i64() + bob
-        can_hline(mut c, ccx - 2i64, ccx + 2i64, yb, GOLD_DARK)
-        can_hline(mut c, ccx - 3i64, ccx + 3i64, yb - 1i64, GOLD)
-        can_px(mut c, ccx - 3i64, yb - 1i64, GOLD_HI)
-        can_px(mut c, ccx + 3i64, yb - 1i64, GOLD_HI)
+        let crown = if p.blood == BLOOD_RH_NULL { 0xdfe7f2u32 } else { GOLD }
+        let crown_hi = if p.blood == BLOOD_RH_NULL { 0xffffffu32 } else { GOLD_HI }
+        let crown_dark = if p.blood == BLOOD_RH_NULL { 0x59647au32 } else { GOLD_DARK }
+        can_hline(mut c, ccx - 2i64, ccx + 2i64, yb, crown_dark)
+        can_hline(mut c, ccx - 3i64, ccx + 3i64, yb - 1i64, crown)
+        can_px(mut c, ccx - 3i64, yb - 1i64, crown_hi)
+        can_px(mut c, ccx + 3i64, yb - 1i64, crown_hi)
         can_px(mut c, ccx, yb - 1i64, 0xff3b55)
-        can_px(mut c, ccx - 3i64, yb - 2i64, GOLD_HI)
-        can_px(mut c, ccx, yb - 2i64, GOLD_HI)
-        can_px(mut c, ccx + 3i64, yb - 2i64, GOLD_HI)
+        can_px(mut c, ccx - 3i64, yb - 2i64, crown_hi)
+        can_px(mut c, ccx, yb - 2i64, crown_hi)
+        can_px(mut c, ccx + 3i64, yb - 2i64, crown_hi)
     }
     if !dead && p.stage >= STAGE_CHILD && (p.form == FORM_CLOT || p.joy >= 3.5) && !sleeping {
         // rosy cheeks on the happy / chubby ones
@@ -1442,6 +1517,24 @@ fn burst_sparkles(mut c: Canvas, cx: f64, cy: f64, age: f64, dur: f64, count: i6
     }
 }
 
+/// A two-colour sparkle burst (used for rare-hatch confetti in the blood type's colours).
+fn burst_sparkles_typed(mut c: Canvas, cx: f64, cy: f64, age: f64, dur: f64, count: i64, seed: u64, ca: u32, cb: u32) {
+    if age < 0.0 || age >= dur { return }
+    let u = age / dur
+    let out = exp_out(u)
+    let alpha = (1.0 - u) * (1.0 - u)
+    let k = 0i64
+    while k < count {
+        let ang = hash01(k.to_u64(), seed) * std.f64.TAU
+        let dist = 7.0 + 26.0 * hash01(k.to_u64(), seed + 3u64)
+        let x = cx + ang.cos() * (3.0 + dist * out)
+        let y = cy + ang.sin() * (2.0 + dist * out) * 0.85
+        let col = if k % 3i64 == 0i64 { 0xffffffu32 } else if k % 3i64 == 1i64 { ca } else { cb }
+        draw_sparkle(mut c, x.round().to_i64(), y.round().to_i64(), if k % 2i64 == 0i64 { 2i64 } else { 1i64 }, col, alpha)
+        k += 1i64
+    }
+}
+
 fn draw_morsel(mut c: Canvas, x: f64, y: f64, alpha: f64) {
     if alpha <= 0.02 { return }
     let xi = x.round().to_i64()
@@ -1597,8 +1690,13 @@ fn draw_scene_fx(mut c: Canvas, p: PetState, fx: PetFx, sleeping: bool) {
     // hatch shards + sparkles
     let ha = t - fx.hatch_at
     if ha >= 0.0 && ha < HATCH_SECS {
-        draw_egg_shards(mut c, 60.0, 45.0, ha)
-        burst_sparkles(mut c, 60.0, 40.0, ha, HATCH_SECS, 12i64, 11u64)
+        draw_egg_shards(mut c, 60.0, 45.0, ha, p.blood)
+        if blood_is_rare(p.blood) {
+            let bp = pal_blood(p.blood)
+            burst_sparkles_typed(mut c, 60.0, 40.0, ha, HATCH_SECS, 20i64, 11u64, bp.hi, bp.glint)
+        } else {
+            burst_sparkles(mut c, 60.0, 40.0, ha, HATCH_SECS, 12i64, 11u64)
+        }
     }
     // evolution sparkles
     let ev = t - fx.evolve_at
@@ -1801,12 +1899,9 @@ test "renderer draws every stage, form, action and death into distinct non-empty
         let h = canvas_hash(c)
         assert h != prev
         prev = h
-        // body palette present and not empty
-        let base = if p.stage == STAGE_ADULT && p.form == FORM_CLOT { 0xcf2a44u32 }
-            else if p.stage == STAGE_ADULT && p.form == FORM_SANGUINE { 0xe0223fu32 }
-            else if p.stage == STAGE_ADULT && p.form == FORM_CURDLE { 0xa63a4cu32 }
-            else { BLOOD }
-        assert count_color(c, base) > 80u64
+        // body palette present and not empty (O+ default, so pal_for matches the old reds)
+        let pal = pal_for(p.stage, p.form, p.blood)
+        assert count_color(c, pal.base) > 80u64
         i += 1i64
     }
     // actions and overlays must render cleanly (and change the frame)
@@ -1882,4 +1977,40 @@ test "orb helper: strike half is the top of the orbit, period matches" {
     assert x1 > 55.0 && y1 < 30.0 && orb_in_strike(x1, y1)
     assert (x2 - 100.0).abs() < 0.01 && (y2 - 41.0).abs() < 0.01
     assert !orb_in_strike(x0, y0 + 8.0)
+}
+
+test "blood type palettes: eleven distinct shades, each renders in its own colour" {
+    let now = 7000i64
+    let c = can_new()
+    let i = 0u8
+    while i < BLOOD_COUNT {
+        let pal = pal_blood(i)
+        assert pal.base != pal.hi && pal.hi != pal.glint && pal.base != pal.shade
+        assert pal.base != pal.outline && pal.outline != 0u32
+        // every earlier type differs in base, highlight and shade
+        let j = 0u8
+        while j < i {
+            let o = pal_blood(j)
+            assert o.base != pal.base && o.hi != pal.hi && o.shade != pal.shade
+            j += 1u8
+        }
+        // baby and teen frames draw the type's base colour and HUD code
+        let p = pet_new(now, 1u64)
+        p.stage = STAGE_TEEN
+        p.blood = i
+        p.hunger = 3.0
+        p.joy = 3.0
+        render_frame(mut c, p, PetFx { t: 1.7, progress: 0.5 }, false)
+        assert count_color(c, pal.base) > 100u64
+        // rare types are flagged
+        assert blood_is_rare(i) == (i >= BLOOD_BOMBAY)
+        i += 1u8
+    }
+    // O+ is the classic Blood crimson; the three rare phenotypes are emerald, magenta and gold
+    assert pal_blood(BLOOD_O_POS).base == BLOOD
+    assert pal_blood(BLOOD_BOMBAY).base == 0x10a878u32
+    assert pal_blood(BLOOD_VEL).base == 0xd93a8cu32
+    assert pal_blood(BLOOD_RH_NULL).base == 0xe8a51cu32
+    // unknown defaults to the classic red drop, never a crash
+    assert pal_blood(BLOOD_UNKNOWN).base == BLOOD
 }
