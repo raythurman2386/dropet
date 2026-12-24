@@ -199,6 +199,9 @@ state and the exact remaining gates. `--reset` starts a fresh egg (generation +1
   grammar, renderer pipeline, save format, input mapping and test list.
 - [docs/CHECKPOINT-1.md](docs/CHECKPOINT-1.md) — what this delivery includes, what was
   verified live, and measured numbers.
+- [docs/CHECKPOINT-2.md](docs/CHECKPOINT-2.md) — the GitHub launch and the pure-Blood
+  WebAssembly web build behind https://raythurman2386.github.io/dropet/ (exports, browser
+  host, headless-Chrome verification, Pages settings).
 
 ## Project layout
 
