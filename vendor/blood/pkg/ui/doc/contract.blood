@@ -34,9 +34,9 @@ pub struct HistoryLimit { edits: u64 = 64, bytes: u64 = 1_048_576 }
 
 /// One writer. Revision zero names the initial value. Only apply changes it.
 pub struct Document {
-    pub text: str
+    priv text: str
     priv newlines: u64
-    pub rev: u64
+    priv rev: u64
     priv history: History
     priv last_delta: Option<EditDelta>
 }
@@ -68,6 +68,10 @@ pub fn Document.line_count(doc: Document) -> u64 { doc.newlines + 1u64 }
 
 /// Appends the document's UTF-8 text into `out` without allocating a temporary copy.
 pub fn Document.push_text(doc: Document, mut out: str) { out.push(doc.text) }
+
+/// Borrows the document's committed UTF-8 text.
+@inline
+pub fn Document.text(doc: Document) -> view str from { doc } { doc.text }
 
 /// Clones the document's committed UTF-8 text.
 /// hand: clone until borrowed-str return views are available for cross-package callers.
