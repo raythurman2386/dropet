@@ -2,6 +2,7 @@
 // `window/`) share one workspace. The vendored Blood 0.0.19 UI subset lives as local members so
 // its C host can be built offline with the pinned compiler (the same approach as skywatch).
 Workspace {
+    toolchain: "0.0.26"
     members: [
         ".",
         "window",

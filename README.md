@@ -51,7 +51,7 @@ Full 48 s loop: [media/demo_loop.mp4](media/demo_loop.mp4).*
 
 ## Quick start
 
-Build with the pinned Blood 0.0.19 toolchain (this workstation uses `/tmp/opencode` toolchain
+Build with the pinned Blood 0.0.26 toolchain (this workstation uses `/tmp/opencode` toolchain
 + a local UI sysroot; see [Building](#building) below).
 
 ```sh
@@ -334,7 +334,7 @@ scope: [NOTICE.md](NOTICE.md).
 
 This repo is a Blood workspace (`workspace.blood`): the root `dropet` package, the `window/`
 package `dropet_window`, and the vendored `pkg/ui` subset as local members. On a machine with
-the pinned `blood` (0.0.19) and the `pkg/ui` C host dependencies:
+the pinned `blood` (0.0.26) and the `pkg/ui` C host dependencies:
 
 ```sh
 blood check

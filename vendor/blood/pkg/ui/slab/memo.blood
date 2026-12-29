@@ -615,7 +615,7 @@ fn memo_closed<Msg>(v: ui.View<Msg>, a: MemoStart) -> bool {
     true
 }
 
-fn capture_memo<Msg: std.Clone>(mut entry: MemoEntry<Msg>, src: Decl, msgs: Vec<Msg>, start: MemoStart) {
+fn capture_memo<Msg: std.Clone + std.Storable>(mut entry: MemoEntry<Msg>, src: Decl, msgs: Vec<Msg>, start: MemoStart) {
     entry.decl.clear()
     let extras = has_extras(src, start)
     if extras { append_extras(src, start, 0, mut entry.decl) }
@@ -630,7 +630,7 @@ fn capture_memo<Msg: std.Clone>(mut entry: MemoEntry<Msg>, src: Decl, msgs: Vec<
     entry.ready = true
 }
 
-fn replay_memo<Msg: std.Clone>(mut entry: MemoEntry<Msg>, parent: u32, mut dst: Decl, mut msgs: Vec<Msg>) {
+fn replay_memo<Msg: std.Clone + std.Storable>(mut entry: MemoEntry<Msg>, parent: u32, mut dst: Decl, mut msgs: Vec<Msg>) {
     entry.remap.clear()
     entry.remap.push(0)
     let tail = entry.decl.palette.tail_node
@@ -669,7 +669,7 @@ priv fn View.open_memo<Msg>(mut v: View<Msg>, parent: u32) -> Option<MemoGroup> 
     .Some(MemoGroup.issue(v.memo.serial))
 }
 
-priv fn View.begin_memo_slot<Msg: std.Clone>(mut v: View<Msg>, parent: u32, i: u64, stamp: u64) -> Option<MemoGroup> {
+priv fn View.begin_memo_slot<Msg: std.Clone + std.Storable>(mut v: View<Msg>, parent: u32, i: u64, stamp: u64) -> Option<MemoGroup> {
     let duplicate = v.memo.entries[i].seen == v.memo.draw
     if !duplicate {
         v.memo.entries[i].seen = v.memo.draw
@@ -731,7 +731,7 @@ priv fn View.begin_memo_slot<Msg: std.Clone>(mut v: View<Msg>, parent: u32, i: u
 /// The stamp must cover all app inputs, including action payloads. A key
 /// names one region under its parent. Only leaf regions of nested memos
 /// are cached so an outer hit can never hide a changed child stamp.
-pub fn View.begin_memo<Msg: std.Clone>(mut v: View<Msg>, key: str, stamp: u64) -> Option<MemoGroup> {
+pub fn View.begin_memo<Msg: std.Clone + std.Storable>(mut v: View<Msg>, key: str, stamp: u64) -> Option<MemoGroup> {
     let parent = ui.engine.memo_parent(v)
     v.memo.recording = .None
     v.memo_poisoned = true
@@ -742,7 +742,7 @@ pub fn View.begin_memo<Msg: std.Clone>(mut v: View<Msg>, key: str, stamp: u64) -
 }
 
 /// Zero-copy byte-slice twin of [[View.begin_memo]], sharing the exact same key domain as identical UTF-8 strings.
-pub fn View.begin_memo_bytes<Msg: std.Clone>(mut v: View<Msg>, key: [u8], stamp: u64) -> Option<MemoGroup> {
+pub fn View.begin_memo_bytes<Msg: std.Clone + std.Storable>(mut v: View<Msg>, key: [u8], stamp: u64) -> Option<MemoGroup> {
     let parent = ui.engine.memo_parent(v)
     v.memo.recording = .None
     v.memo_poisoned = true
@@ -753,7 +753,7 @@ pub fn View.begin_memo_bytes<Msg: std.Clone>(mut v: View<Msg>, key: [u8], stamp:
 }
 
 /// Zero-allocation warm-path indexed memo key (`prefix` + `ix`), stored in a domain disjoint from [[View.begin_memo]] / [[View.begin_memo_bytes]].
-pub fn View.begin_memo_prefixed<Msg: std.Clone>(mut v: View<Msg>, prefix: str, ix: u64, stamp: u64) -> Option<MemoGroup> {
+pub fn View.begin_memo_prefixed<Msg: std.Clone + std.Storable>(mut v: View<Msg>, prefix: str, ix: u64, stamp: u64) -> Option<MemoGroup> {
     let parent = ui.engine.memo_parent(v)
     v.memo.recording = .None
     v.memo_poisoned = true
@@ -768,7 +768,7 @@ pub fn View.begin_memo_prefixed<Msg: std.Clone>(mut v: View<Msg>, prefix: str, i
 /// and commits via `end_memo` on normal return, or aborts via `abort_memo` if `body`
 /// exits early with `fail`/`?`.
 @inline
-pub fn View.memo<Msg: std.Clone>(mut v: View<Msg>, key: str, stamp: u64, body: |mut ui.View<Msg>| -> ()) {
+pub fn View.memo<Msg: std.Clone + std.Storable>(mut v: View<Msg>, key: str, stamp: u64, body: |mut ui.View<Msg>| -> ()) {
     if v.begin_memo(key, stamp) is .Some(g) {
         let completed = false
         defer {
@@ -782,7 +782,7 @@ pub fn View.memo<Msg: std.Clone>(mut v: View<Msg>, key: str, stamp: u64, body: |
 /// Byte-slice twin of [[View.memo]], sharing the exact same cache entry as identical UTF-8 strings.
 /// Commits via `end_memo` on normal return and aborts via `abort_memo` on early `fail`/`?` exit.
 @inline
-pub fn View.memo_bytes<Msg: std.Clone>(mut v: View<Msg>, key: [u8], stamp: u64, body: |mut ui.View<Msg>| -> ()) {
+pub fn View.memo_bytes<Msg: std.Clone + std.Storable>(mut v: View<Msg>, key: [u8], stamp: u64, body: |mut ui.View<Msg>| -> ()) {
     if v.begin_memo_bytes(key, stamp) is .Some(g) {
         let completed = false
         defer {
@@ -796,7 +796,7 @@ pub fn View.memo_bytes<Msg: std.Clone>(mut v: View<Msg>, key: [u8], stamp: u64, 
 /// Indexed twin of [[View.memo]] keyed by `prefix` and `ix` in a domain disjoint from string and byte keys.
 /// Commits via `end_memo` on normal return and aborts via `abort_memo` on early `fail`/`?` exit.
 @inline
-pub fn View.memo_prefixed<Msg: std.Clone>(mut v: View<Msg>, prefix: str, ix: u64, stamp: u64, body: |mut ui.View<Msg>| -> ()) {
+pub fn View.memo_prefixed<Msg: std.Clone + std.Storable>(mut v: View<Msg>, prefix: str, ix: u64, stamp: u64, body: |mut ui.View<Msg>| -> ()) {
     if v.begin_memo_prefixed(prefix, ix, stamp) is .Some(g) {
         let completed = false
         defer {
@@ -817,7 +817,7 @@ priv fn pop_memo<Msg>(mut v: View<Msg>, move group: MemoGroup) -> ui.engine.Open
     opened
 }
 
-pub fn View.end_memo<Msg: std.Clone>(mut v: View<Msg>, move group: MemoGroup) {
+pub fn View.end_memo<Msg: std.Clone + std.Storable>(mut v: View<Msg>, move group: MemoGroup) {
     let opened = pop_memo(mut v, move group)
     if v.memo.recording is .Some(r) && ui.engine.memo_closed(v, r.start) {
         let end_ord = v.next_ord[v.next_ord.len() - 1]
